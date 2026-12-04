@@ -1,0 +1,10 @@
+{
+  "owner_name": "Имя",
+  "triggers": ["ном", "nom", "n1", "н1"],
+  "allow_chats": [],
+  "saved_mode": "all",
+  "model": "sonnet",
+  "provider": "anthropic",
+  "workspace": "~/n1-workspace",
+  "vaults": ["~/vaults/example"]
+}

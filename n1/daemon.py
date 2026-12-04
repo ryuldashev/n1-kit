@@ -1,0 +1,254 @@
+"""The daemon: the ONLY process that owns the Telegram session."""
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import json
+import logging
+import subprocess
+import tempfile
+from pathlib import Path
+
+from . import config, ipc
+from .agent import run_agent
+from .prompt import build_prompt
+from .triggers import decide
+
+log = logging.getLogger("n1")
+TG_LIMIT = 3900
+REACT_START, REACT_DONE, REACT_FAIL = "👀", "👌", "🤷"
+
+
+def is_public_entity(e) -> bool:
+    """Broadcast channels and public (username) supergroups: the agent must never write there."""
+    if getattr(e, "broadcast", False):
+        return True
+    return bool(getattr(e, "megagroup", False) and getattr(e, "username", None))
+
+
+def chunk(text: str, limit: int = TG_LIMIT) -> str:
+    return text[:limit]
+
+
+def fmt_line(sender: str, text: str, limit: int = 600) -> str:
+    return f"{sender}: {(text or '')[:limit]}"
+
+
+class Daemon:
+    def __init__(self) -> None:
+        self.client = None
+        self.me = None
+        self.own_sent: set[int] = set()  # ids of messages sent by the agent / CLI: never triggers
+        self.sem: asyncio.Semaphore | None = None
+        self.names: dict[int, str] = {}
+
+    # ---------------------------------------------------------------- helpers
+    def cfg(self) -> dict:
+        c = config.load_config()
+        if c["owner_id"] is None and self.me:
+            c["owner_id"] = self.me.id
+        return c
+
+    async def sender_name(self, msg) -> str:
+        cfg = self.cfg()
+        if msg.out:
+            return cfg["owner_name"] or "owner"
+        try:
+            s = await msg.get_sender()
+            return (getattr(s, "first_name", None) or getattr(s, "title", None) or "?")
+        except Exception:
+            return "?"
+
+    async def text_of(self, msg) -> str:
+        if msg.text:
+            return msg.text
+        if msg.voice or msg.audio:
+            return await self.transcribe(msg) or ""
+        return ""
+
+    async def transcribe(self, msg) -> str | None:
+        """Telegram's own transcription (Premium), falling back to cfg['transcribe_cmd']."""
+        from telethon.tl import functions
+        try:
+            for _ in range(10):
+                r = await self.client(functions.messages.TranscribeAudioRequest(
+                    peer=await msg.get_input_chat(), msg_id=msg.id))
+                if not getattr(r, "pending", False):
+                    return r.text
+                await asyncio.sleep(2)
+        except Exception as e:
+            log.info("telegram transcription unavailable: %s", e)
+        cmd = self.cfg()["transcribe_cmd"]
+        if not cmd:
+            return None
+        with tempfile.TemporaryDirectory() as d:
+            f = await msg.download_media(file=d)
+            r = await asyncio.to_thread(subprocess.run, cmd.replace("{file}", str(f)), shell=True,
+                                        capture_output=True, text=True, timeout=300)
+            return (r.stdout or "").strip() or None
+
+    async def react(self, chat, msg_id: int, emoji: str) -> None:
+        from telethon.tl import functions, types
+        try:
+            await self.client(functions.messages.SendReactionRequest(
+                peer=chat, msg_id=msg_id, reaction=[types.ReactionEmoji(emoticon=emoji)]))
+        except Exception as e:
+            log.info("react failed: %s", e)
+
+    async def resolve(self, ref):
+        ref = str(ref).strip()
+        if ref.lower() == "me":
+            return await self.client.get_input_entity("me")
+        if ref.lstrip("-").isdigit():
+            return await self.client.get_input_entity(int(ref))
+        if ref.startswith("@"):
+            return await self.client.get_input_entity(ref)
+        hits = await self.find(ref)
+        if len(hits) != 1:
+            raise ValueError(f"'{ref}': " + ("не найден" if not hits else
+                             "неоднозначно: " + "; ".join(f"{h['id']} {h['name']}" for h in hits[:8])))
+        return await self.client.get_input_entity(hits[0]["id"])
+
+    async def find(self, q: str) -> list[dict]:
+        q = q.lower()
+        out = []
+        async for d in self.client.iter_dialogs(limit=500):
+            if q in (d.name or "").lower():
+                kind = "channel" if getattr(d.entity, "broadcast", False) else \
+                    "group" if d.is_group else "user" if d.is_user else "other"
+                out.append({"id": d.id, "name": d.name, "kind": kind})
+        return out
+
+    # ---------------------------------------------------------------- local CLI protocol
+    async def on_ipc(self, req: dict) -> dict:
+        cmd = req.get("cmd")
+        if cmd == "ping":
+            return {"ok": True, "me": self.me.id, "paused": config.kill_path().exists()}
+        if cmd == "find":
+            return {"ok": True, "results": await self.find(req["q"])}
+        if cmd == "read":
+            peer = await self.resolve(req["chat"])
+            lines = []
+            for m in reversed(await self.client.get_messages(peer, limit=int(req.get("n", 20)))):
+                t = m.text or ("[голосовое]" if m.voice else "[медиа]" if m.media else "")
+                lines.append({"id": m.id, "date": m.date.strftime("%Y-%m-%d %H:%M"),
+                              "from": await self.sender_name(m), "text": t})
+            return {"ok": True, "messages": lines}
+        if cmd == "send":
+            if config.kill_path().exists():
+                return {"ok": False, "error": "пауза (файл PAUSE)"}
+            peer = await self.resolve(req["chat"])
+            ent = await self.client.get_entity(peer)
+            if is_public_entity(ent):
+                return {"ok": False, "error": "BLOCKED: публичный канал/группа — агенту туда писать нельзя"}
+            sent = await self.client.send_message(peer, req["text"], reply_to=req.get("reply_to"))
+            self.own_sent.add(sent.id)
+            return {"ok": True, "id": sent.id}
+        return {"ok": False, "error": f"unknown cmd {cmd!r}"}
+
+    # ---------------------------------------------------------------- Telegram events
+    async def on_message(self, event) -> None:
+        msg = event.message
+        if msg.id in self.own_sent or config.kill_path().exists():
+            return
+        cfg = self.cfg()
+        text = msg.text or None
+        voice = await self.text_of(msg) if (msg.voice or msg.audio) and not text else None
+        if not (text or voice):
+            return
+        m = {"chat_id": event.chat_id, "text": text, "voice_text": voice}
+        if cfg["owner_id"] != event.chat_id and event.chat_id not in cfg["allow_chats"]:
+            return
+        replied = None
+        if msg.reply_to_msg_id:
+            replied = await msg.get_reply_message()
+            if replied:
+                m.update(reply_text=await self.text_of(replied), reply_mine=bool(replied.out),
+                         reply_sender=await self.sender_name(replied))
+        else:
+            prev = [x for x in await self.client.get_messages(event.chat_id, limit=10, max_id=msg.id)
+                    if x.out and x.text]
+            m["prev_own_text"] = prev[0].text if prev else None
+        task = decide(m, cfg)
+        if not task:
+            return
+        asyncio.create_task(self.handle(event, cfg, task, replied))
+
+    async def handle(self, event, cfg: dict, task: str, replied) -> None:
+        msg, chat = event.message, event.chat_id
+        async with self.sem:
+            log.info("task chat=%s msg=%s: %s", chat, msg.id, task[:120])
+            await self.react(event.input_chat or chat, msg.id, REACT_START)
+            ent = await event.get_chat()
+            title = getattr(ent, "title", None) or getattr(ent, "first_name", None) or str(chat)
+            hist = []
+            for x in reversed(await self.client.get_messages(chat, limit=cfg["context_messages"], max_id=msg.id)):
+                t = await self.text_of(x) if not x.voice else (x.text or "[голосовое]")
+                if t:
+                    hist.append(fmt_line(await self.sender_name(x), t))
+            window = ""
+            if replied:
+                window = fmt_line(await self.sender_name(replied), "▶ " + await self.text_of(replied))
+            prompt = build_prompt(cfg, {"chat_id": chat, "msg_id": msg.id, "task": task}, title,
+                                  replied=window, window=window, history="\n".join(hist))
+            ok, answer = await asyncio.to_thread(run_agent, prompt, cfg)
+            sent = True
+            if not (ok and answer.strip() == "SKIP"):
+                s = await self.client.send_message(chat, chunk(answer) + "\n\n" + cfg["signature"],
+                                                   reply_to=msg.id)
+                self.own_sent.add(s.id)
+            await self.react(event.input_chat or chat, msg.id, REACT_DONE if ok and sent else REACT_FAIL)
+            log.info("done chat=%s msg=%s ok=%s", chat, msg.id, ok)
+
+    # ---------------------------------------------------------------- lifecycle
+    async def welcome(self, cfg: dict) -> None:
+        marker = config.home() / "welcomed"
+        if marker.exists():
+            return
+        text = (f"N1 запущен ✅ Агент работает на этом компьютере.\n\n"
+                f"Проверка: напиши здесь «{cfg['triggers'][0]} привет» — агент ответит.\n"
+                f"Если что-то не так — в Терминале: n1 report (отчёт придёт сюда, его можно переслать).\n"
+                f"Повторно входить в Telegram не нужно.")
+        try:
+            sent = await self.client.send_message("me", text)
+            self.own_sent.add(sent.id)
+            marker.touch()
+        except Exception as e:  # noqa: BLE001 - welcome is best effort
+            log.warning("welcome failed: %s", e)
+
+    async def run(self) -> None:
+        from telethon import TelegramClient, events
+
+        sec = config.load_secrets()
+        if not sec.get("api_id"):
+            raise SystemExit("нет ~/.n1/secrets.json — запусти `n1 init`")
+        lock = open(config.home() / "daemon.lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit("демон уже запущен")
+        self.client = TelegramClient(str(config.session_path()), int(sec["api_id"]), sec["api_hash"])
+        await self.client.connect()
+        if not await self.client.is_user_authorized():
+            raise SystemExit("нет входа в Telegram — запусти `n1 login`")
+        self.me = await self.client.get_me()
+        raw = json.loads(config.config_path().read_text()) if config.config_path().exists() else {}
+        if raw.get("owner_id") != self.me.id or not raw.get("owner_name"):
+            raw["owner_id"] = self.me.id
+            raw.setdefault("owner_name", self.me.first_name or "владелец")
+            config.save_config(raw)
+        cfg = config.load_config()
+        self.sem = asyncio.Semaphore(self.cfg()["max_parallel"])
+        self.client.add_event_handler(self.on_message, events.NewMessage(outgoing=True))
+        server = await ipc.serve(config.socket_path(), self.on_ipc)
+        log.info("n1 up: owner=%s triggers=%s", cfg["owner_name"], cfg["triggers"])
+        await self.welcome(cfg)
+        try:
+            await self.client.run_until_disconnected()
+        finally:
+            server.close()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    asyncio.run(Daemon().run())

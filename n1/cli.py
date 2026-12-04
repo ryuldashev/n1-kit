@@ -1,0 +1,181 @@
+"""n1 command line. Talks to the running daemon over a unix socket; never opens a 2nd Telegram connection."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import json
+import sys
+from pathlib import Path
+
+from . import config, ipc
+
+
+def _call(req: dict, timeout: float = 120) -> dict:
+    r = ipc.call(config.socket_path(), req, timeout)
+    if not r.get("ok"):
+        print(r.get("error", "ошибка"), file=sys.stderr)
+        sys.exit(1)
+    return r
+
+
+def cmd_send(a) -> None:
+    r = _call({"cmd": "send", "chat": a.chat, "text": a.text, "reply_to": a.reply_to})
+    print(f"sent id={r['id']}")
+
+
+def cmd_read(a) -> None:
+    for m in _call({"cmd": "read", "chat": a.chat, "n": a.n})["messages"]:
+        print(f"[{m['id']}] {m['date']} {m['from']}: {m['text']}")
+
+
+def cmd_find(a) -> None:
+    for h in _call({"cmd": "find", "q": a.name})["results"]:
+        print(f"{h['id']}\t{h['kind']}\t{h['name']}")
+
+
+def cmd_allow(a) -> None:
+    ref = a.chat
+    cid = int(ref) if ref.lstrip("-").isdigit() else None
+    if cid is None:
+        hits = _call({"cmd": "find", "q": ref})["results"]
+        if len(hits) != 1:
+            print("нужен ровно один чат, найдено: " + ", ".join(f"{h['id']} {h['name']}" for h in hits), file=sys.stderr)
+            sys.exit(1)
+        if hits[0]["kind"] == "channel":
+            print("публичные каналы разрешать нельзя", file=sys.stderr)
+            sys.exit(1)
+        cid = hits[0]["id"]
+    raw = json.loads(config.config_path().read_text())
+    ids = raw.setdefault("allow_chats", [])
+    if a.remove:
+        raw["allow_chats"] = [i for i in ids if i != cid]
+    elif cid not in ids:
+        ids.append(cid)
+    config.save_config(raw)
+    print("allow_chats:", raw["allow_chats"])
+
+
+def cmd_doctor(_a) -> None:
+    from . import doctor
+    sys.exit(doctor.run())
+
+
+def cmd_report(a) -> None:
+    from . import report
+    text = report.build(a.lines)
+    r = ipc.call(config.socket_path(), {"cmd": "send", "chat": a.chat, "text": text[-3900:]}, timeout=30)
+    print(text)
+    if r.get("ok"):
+        print(f"\nОтчёт отправлен в Telegram ({'Избранное' if a.chat == 'me' else a.chat}) — перешли его тому, кто помогает.")
+    else:
+        print(f"\nВ Telegram не ушло ({r.get('error')}). Сделай скриншот этого окна и пришли его.")
+
+
+def cmd_logs(a) -> None:
+    from . import report
+    print(report.redact(report.log_tail(a.lines)))
+
+
+def cmd_run(_a) -> None:
+    from . import daemon
+    daemon.main()
+
+
+def cmd_pause(_a) -> None:
+    config.home().mkdir(parents=True, exist_ok=True)
+    config.kill_path().touch()
+    print("Пауза включена: агент не реагирует и ничего не отправляет. Снять: n1 resume")
+
+
+def cmd_resume(_a) -> None:
+    config.kill_path().unlink(missing_ok=True)
+    print("Пауза снята.")
+
+
+def cmd_service(a) -> None:
+    from . import service
+    print(service.install() if a.action == "install" else service.uninstall())
+
+
+def ask(prompt: str, default: str = "") -> str:
+    v = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
+    return v or default
+
+
+def cmd_init(_a) -> None:
+    """Interactive one-time setup: API credentials, owner, workspace, then Telegram login."""
+    config.home().mkdir(parents=True, exist_ok=True)
+    sec = config.load_secrets()
+    print("API_ID и API_HASH берутся на https://my.telegram.org -> API development tools.")
+    sec["api_id"] = int(ask("API_ID", str(sec.get("api_id", ""))))
+    sec["api_hash"] = getpass.getpass("API_HASH (ввод скрыт): ").strip() or sec.get("api_hash", "")
+    config.save_secrets(sec)
+    raw = json.loads(config.config_path().read_text()) if config.config_path().exists() else {}
+    raw["owner_name"] = ask("Как тебя зовут (имя для подписи)", raw.get("owner_name", ""))
+    raw["workspace"] = ask("Рабочая папка агента", raw.get("workspace", config.DEFAULTS["workspace"]))
+    vaults = ask("Папки Obsidian через запятую (можно пусто)", ",".join(raw.get("vaults", [])))
+    raw["vaults"] = [v.strip() for v in vaults.split(",") if v.strip()]
+    raw["provider"] = "deepseek" if ask("Модель: 1 = Claude, 2 = DeepSeek", "1") == "2" else "anthropic"
+    config.save_config(raw)
+    Path(raw["workspace"]).expanduser().mkdir(parents=True, exist_ok=True)
+    if (config.home() / "n1.session").exists():
+        print("Вход в Telegram уже выполнен — повторно не входим. Новый вход только при необходимости: n1 login")
+        return
+    cmd_login(None)
+
+
+def cmd_login(_a) -> None:
+    """Interactive Telegram login. Run ONCE; the daemon must not be running."""
+    if ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=5).get("ok"):
+        print("Агент уже работает и вошёл в Telegram — повторный вход не нужен и опасен (Telegram сбросит сессию).\n"
+              "Проверка: n1 report. Если правда нужен новый вход: n1 service uninstall, потом n1 login.", file=sys.stderr)
+        sys.exit(1)
+    from telethon import TelegramClient
+    sec = config.load_secrets()
+
+    async def go() -> None:
+        client = TelegramClient(str(config.session_path()), int(sec["api_id"]), sec["api_hash"])
+        await client.start()  # asks phone, code, 2FA password in the terminal
+        me = await client.get_me()
+        raw = json.loads(config.config_path().read_text()) if config.config_path().exists() else {}
+        raw["owner_id"] = me.id
+        raw.setdefault("owner_name", me.first_name or "")
+        config.save_config(raw)
+        print(f"Вход выполнен: {me.first_name}. Сессия: {config.session_path()}.session")
+        await client.disconnect()
+
+    asyncio.run(go())
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="n1", description="Личный Telegram-агент N1")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("send", help="отправить сообщение (через работающий демон)")
+    s.add_argument("chat"), s.add_argument("text"), s.add_argument("--reply-to", type=int)
+    s.set_defaults(f=cmd_send)
+    s = sub.add_parser("read", help="прочитать последние сообщения чата")
+    s.add_argument("chat"), s.add_argument("-n", type=int, default=20)
+    s.set_defaults(f=cmd_read)
+    s = sub.add_parser("find", help="найти чат по имени")
+    s.add_argument("name")
+    s.set_defaults(f=cmd_find)
+    s = sub.add_parser("allow", help="разрешить агенту отвечать в чате (имя или id)")
+    s.add_argument("chat"), s.add_argument("--remove", action="store_true")
+    s.set_defaults(f=cmd_allow)
+    for name, f, h in [("doctor", cmd_doctor, "проверка здоровья"), ("run", cmd_run, "запустить демон на переднем плане"),
+                       ("pause", cmd_pause, "kill switch: остановить реакции"), ("resume", cmd_resume, "снять паузу"),
+                       ("init", cmd_init, "первичная настройка + вход в Telegram"),
+                       ("login", cmd_login, "повторный вход в Telegram")]:
+        sub.add_parser(name, help=h).set_defaults(f=f)
+    s = sub.add_parser("report", help="отчёт о здоровье + хвост лога -> в Избранное (или в чат)")
+    s.add_argument("chat", nargs="?", default="me"), s.add_argument("-n", "--lines", type=int, default=40)
+    s.set_defaults(f=cmd_report)
+    s = sub.add_parser("logs", help="последние строки лога")
+    s.add_argument("-n", "--lines", type=int, default=60)
+    s.set_defaults(f=cmd_logs)
+    s = sub.add_parser("service", help="автозапуск (launchd/systemd)")
+    s.add_argument("action", choices=["install", "uninstall"])
+    s.set_defaults(f=cmd_service)
+    a = p.parse_args(argv)
+    a.f(a)

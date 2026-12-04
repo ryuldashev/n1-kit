@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "n1-kit"
+version = "0.1.0"
+description = "Personal Telegram AI agent (Telethon userbot + headless Claude Code)"
+requires-python = ">=3.9"
+dependencies = ["telethon>=1.36"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+n1 = "n1.cli:main"
+
+[tool.setuptools]
+packages = ["n1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
