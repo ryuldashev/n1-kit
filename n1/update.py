@@ -30,7 +30,26 @@ def current_sha() -> str:
         return ""
 
 
+def parse_refs(body: bytes, tag: str = TAG) -> str | None:
+    """Pick the tag's commit sha from a git smart-HTTP ref advertisement (peeled ^{} wins)."""
+    found = {}
+    for line in body.decode("utf-8", "replace").splitlines():
+        parts = line.split("\0")[0].split(" ")
+        if len(parts) == 2 and len(parts[0]) >= 40:
+            found[parts[1]] = parts[0][-40:]
+    return found.get(f"refs/tags/{tag}^{{}}") or found.get(f"refs/tags/{tag}")
+
+
 def fetch_sha() -> str | None:
+    # git smart HTTP first: the REST API allows only 60 req/h per IP, and an office NAT shares that.
+    try:
+        url = f"https://github.com/{REPO}.git/info/refs?service=git-upload-pack"
+        with urllib.request.urlopen(url, timeout=10) as r:
+            sha = parse_refs(r.read())
+        if sha:
+            return sha
+    except Exception:  # noqa: BLE001 - fall through to the API
+        pass
     try:
         with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/git/ref/tags/{TAG}", timeout=10) as r:
             return json.load(r)["object"]["sha"]
