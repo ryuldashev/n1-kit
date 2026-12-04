@@ -121,6 +121,7 @@ def test_call_survives_daemon_dropping_connection(tmp_path, monkeypatch):
         def close(self): pass
 
     monkeypatch.setattr(ipc, "use_tcp", lambda: False)
+    monkeypatch.setattr(ipc.socket, "AF_UNIX", 1, raising=False)
     monkeypatch.setattr(ipc.socket, "socket", Dropped)
     r = ipc.call(tmp_path / "n1.sock", {"cmd": "stop"}, timeout=1)
     assert r["ok"] is False
@@ -136,5 +137,6 @@ def test_call_survives_empty_reply(tmp_path, monkeypatch):
         def close(self): pass
 
     monkeypatch.setattr(ipc, "use_tcp", lambda: False)
+    monkeypatch.setattr(ipc.socket, "AF_UNIX", 1, raising=False)
     monkeypatch.setattr(ipc.socket, "socket", Empty)
     assert ipc.call(tmp_path / "n1.sock", {"cmd": "stop"}, timeout=1)["ok"] is False
