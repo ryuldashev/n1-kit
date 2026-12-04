@@ -245,7 +245,7 @@ class Daemon:
     async def heartbeat(self) -> None:
         while True:
             telemetry.send("daemon_alive")
-            await asyncio.sleep(30 * 60)
+            await asyncio.sleep(10 * 60)
 
     async def autoupdate(self) -> None:
         while True:

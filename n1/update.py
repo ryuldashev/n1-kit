@@ -16,7 +16,7 @@ from . import config, telemetry
 
 REPO = "ryuldashev/n1-kit"
 TAG = "stable"
-CHECK_EVERY = 6 * 3600
+CHECK_EVERY = 20 * 60
 
 
 def disabled() -> bool:
