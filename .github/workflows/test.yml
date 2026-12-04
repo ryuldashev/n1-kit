@@ -35,3 +35,26 @@ jobs:
           $d = [Environment]::GetFolderPath('Desktop')
           $n = @(Get-ChildItem -Path $d -Filter 'N1*.lnk').Count
           if ($n -ne 3) { throw "expected 3 N1 shortcuts on Desktop, found $n" }
+  windows-bootstrap:
+    runs-on: windows-latest
+    env:
+      N1_SKIP_INIT: "1"
+      N1_NO_TELEMETRY: "1"
+      N1_HOME: ${{ github.workspace }}\.n1-boot
+      N1_KIT_DIR: ${{ github.workspace }}\kit-boot
+      N1_KIT_REF: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run bootstrap the way users do (piped into iex)
+        shell: powershell
+        run: Get-Content -Raw bootstrap.ps1 | Invoke-Expression
+      - name: Assert kit, venv and shortcuts
+        shell: powershell
+        run: |
+          if (-not (Test-Path "$env:N1_KIT_DIR\install.ps1")) { throw "kit not downloaded" }
+          if (-not (Test-Path "$env:N1_HOME\venv\Scripts\python.exe")) { throw "venv missing" }
+          & "$env:N1_HOME\venv\Scripts\n1.exe" --help
+          if ($LASTEXITCODE -ne 0) { throw "n1 --help failed" }
+          $d = [Environment]::GetFolderPath('Desktop')
+          $n = @(Get-ChildItem -Path $d -Filter 'N1*.lnk').Count
+          if ($n -ne 3) { throw "expected 3 N1 shortcuts on Desktop, found $n" }
