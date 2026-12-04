@@ -109,3 +109,32 @@ def test_tcp_call_without_daemon(tmp_path, monkeypatch):
     (tmp_path / "n1.port").write_text("1")  # stale port file, nothing listens
     (tmp_path / "n1.token").write_text("x")
     assert ipc.call(tmp_path / "n1.sock", {"cmd": "ping"})["ok"] is False
+
+
+def test_call_survives_daemon_dropping_connection(tmp_path, monkeypatch):
+    class Dropped:
+        def __init__(self, *a): pass
+        def settimeout(self, t): pass
+        def connect(self, t): pass
+        def sendall(self, b): pass
+        def recv(self, n): raise ConnectionAbortedError(10053, "aborted")
+        def close(self): pass
+
+    monkeypatch.setattr(ipc, "use_tcp", lambda: False)
+    monkeypatch.setattr(ipc.socket, "socket", Dropped)
+    r = ipc.call(tmp_path / "n1.sock", {"cmd": "stop"}, timeout=1)
+    assert r["ok"] is False
+
+
+def test_call_survives_empty_reply(tmp_path, monkeypatch):
+    class Empty:
+        def __init__(self, *a): pass
+        def settimeout(self, t): pass
+        def connect(self, t): pass
+        def sendall(self, b): pass
+        def recv(self, n): return b""
+        def close(self): pass
+
+    monkeypatch.setattr(ipc, "use_tcp", lambda: False)
+    monkeypatch.setattr(ipc.socket, "socket", Empty)
+    assert ipc.call(tmp_path / "n1.sock", {"cmd": "stop"}, timeout=1)["ok"] is False

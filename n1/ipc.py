@@ -101,5 +101,7 @@ def call(path: Path, req: dict, timeout: float = 60) -> dict:
                 break
             buf += chunk
         return json.loads(buf)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": f"демон оборвал связь: {e}"}
     finally:
         s.close()
