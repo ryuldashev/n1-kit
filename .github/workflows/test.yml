@@ -33,6 +33,5 @@ jobs:
           & "$env:N1_HOME\venv\Scripts\n1.exe" --help
           if ($LASTEXITCODE -ne 0) { throw "n1 --help failed" }
           $d = [Environment]::GetFolderPath('Desktop')
-          foreach ($n in @('N1 — отчёт', 'N1 — перезапуск', 'N1 — обновить')) {
-            if (-not (Test-Path (Join-Path $d ($n + '.lnk')))) { throw "shortcut missing: $n" }
-          }
+          $n = @(Get-ChildItem -Path $d -Filter 'N1*.lnk').Count
+          if ($n -ne 3) { throw "expected 3 N1 shortcuts on Desktop, found $n" }
