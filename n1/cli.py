@@ -98,6 +98,11 @@ def cmd_service(a) -> None:
     print(service.install() if a.action == "install" else service.uninstall())
 
 
+def cmd_restart(_a) -> None:
+    from . import service
+    print(service.restart())
+
+
 def ask(prompt: str, default: str = "") -> str:
     v = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
     return v or default
@@ -174,7 +179,8 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("logs", help="последние строки лога")
     s.add_argument("-n", "--lines", type=int, default=60)
     s.set_defaults(f=cmd_logs)
-    s = sub.add_parser("service", help="автозапуск (launchd/systemd)")
+    sub.add_parser("restart", help="перезапустить агента").set_defaults(f=cmd_restart)
+    s = sub.add_parser("service", help="автозапуск (launchd/systemd/Windows)")
     s.add_argument("action", choices=["install", "uninstall"])
     s.set_defaults(f=cmd_service)
     a = p.parse_args(argv)

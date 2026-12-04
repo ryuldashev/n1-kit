@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import logging
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -24,6 +24,24 @@ def is_public_entity(e) -> bool:
     if getattr(e, "broadcast", False):
         return True
     return bool(getattr(e, "megagroup", False) and getattr(e, "username", None))
+
+
+def acquire_lock(path: Path):
+    """Single-instance lock. Returns the open file (keep it referenced) or None if another daemon holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 def chunk(text: str, limit: int = TG_LIMIT) -> str:
@@ -144,6 +162,9 @@ class Daemon:
             sent = await self.client.send_message(peer, req["text"], reply_to=req.get("reply_to"))
             self.own_sent.add(sent.id)
             return {"ok": True, "id": sent.id}
+        if cmd == "stop":
+            asyncio.get_running_loop().call_later(0.5, lambda: asyncio.ensure_future(self.client.disconnect()))
+            return {"ok": True}
         return {"ok": False, "error": f"unknown cmd {cmd!r}"}
 
     # ---------------------------------------------------------------- Telegram events
@@ -222,11 +243,10 @@ class Daemon:
         sec = config.load_secrets()
         if not sec.get("api_id"):
             raise SystemExit("нет ~/.n1/secrets.json — запусти `n1 init`")
-        lock = open(config.home() / "daemon.lock", "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        lock = acquire_lock(config.home() / "daemon.lock")
+        if lock is None:
             raise SystemExit("демон уже запущен")
+        self._lock = lock  # keep the handle open for the whole process lifetime
         self.client = TelegramClient(str(config.session_path()), int(sec["api_id"]), sec["api_hash"])
         await self.client.connect()
         if not await self.client.is_user_authorized():
@@ -250,5 +270,6 @@ class Daemon:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    kw = {"filename": str(config.log_path()), "encoding": "utf-8"} if sys.platform == "win32" else {}
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", **kw)
     asyncio.run(Daemon().run())

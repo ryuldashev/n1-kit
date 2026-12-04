@@ -15,9 +15,10 @@ def checks() -> list[tuple[bool, str, str]]:
     cfg = config.load_config()
     out.append((sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "нужен Python 3.9+"))
     out.append((importlib.util.find_spec("telethon") is not None, "telethon", "pip install telethon"))
-    claude = shutil.which(cfg["claude"]) or (Path(cfg["claude"]).exists() and cfg["claude"])
+    claude = shutil.which(cfg["claude"]) or (sys.platform == "win32" and shutil.which(cfg["claude"], path=str(Path.home() / ".local" / "bin"))) or (Path(cfg["claude"]).exists() and cfg["claude"])
     out.append((bool(claude), f"claude CLI: {claude or 'не найден'}",
-                "установи Claude Code: curl -fsSL https://claude.ai/install.sh | bash"))
+                ("установи Claude Code: открой PowerShell и вставь  irm https://claude.ai/install.ps1 | iex" if sys.platform == "win32"
+                 else "установи Claude Code: curl -fsSL https://claude.ai/install.sh | bash")))
     out.append((config.config_path().exists(), f"конфиг {config.config_path()}", "запусти n1 init"))
     sec = config.load_secrets()
     out.append((bool(sec.get("api_id") and sec.get("api_hash")), "API_ID / API_HASH", "запусти n1 init"))

@@ -1,4 +1,5 @@
-"""launchd (macOS) / systemd --user (Linux) unit generation. KeepAlive so it survives crashes and reboots."""
+"""Autostart: launchd (macOS), systemd --user (Linux), Startup-folder .vbs (Windows, no admin, no console window).
+mac/Linux have KeepAlive/Restart; Windows relaunches at logon and via `n1 restart`."""
 from __future__ import annotations
 
 import os
@@ -18,6 +19,25 @@ def plist_path() -> Path:
 
 def unit_path() -> Path:
     return Path.home() / ".config/systemd/user/n1.service"
+
+
+def startup_path() -> Path:
+    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "N1.vbs"
+
+
+def render_vbs(pythonw: str, home: Path) -> str:
+    """Hidden launch (window style 0) of `pythonw -m n1 run`. Written as UTF-16 so non-ASCII profile paths survive."""
+    q = lambda x: x.replace('"', '""')  # noqa: E731
+    cmd = f'"{q(pythonw)}" -m n1 run'
+    return (f'Set sh = CreateObject("WScript.Shell")\r\n'
+            f'sh.Environment("Process")("N1_HOME") = "{q(str(home))}"\r\n'
+            f'sh.Run "{q(cmd)}", 0, False\r\n')
+
+
+def pythonw() -> str:
+    w = Path(sys.executable).with_name("pythonw.exe")
+    return str(w if w.exists() else sys.executable)
 
 
 def render_plist(python: str, home: Path, path_env: str) -> str:
@@ -66,8 +86,43 @@ def _path_env() -> str:
     return os.pathsep.join(extra + [os.environ.get("PATH", "/usr/bin:/bin")])
 
 
+def _win_start() -> None:
+    flags = 0x00000008 | 0x08000000 | 0x00000200  # DETACHED_PROCESS | CREATE_NO_WINDOW | NEW_PROCESS_GROUP
+    subprocess.Popen([pythonw(), "-m", "n1", "run"], creationflags=flags, close_fds=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env=dict(os.environ, N1_HOME=str(config.home())))
+
+
+def _win_stop(wait: float = 15) -> None:
+    import time
+    from . import ipc
+    ipc.call(config.socket_path(), {"cmd": "stop"}, timeout=5)
+    end = time.time() + wait
+    while time.time() < end and ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=2).get("ok"):
+        time.sleep(0.5)
+
+
+def restart() -> str:
+    if sys.platform == "win32":
+        _win_stop()
+        _win_start()
+        return "Агент перезапущен."
+    if sys.platform == "darwin":
+        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+    else:
+        subprocess.run(["systemctl", "--user", "restart", "n1.service"], capture_output=True)
+    return "Агент перезапущен."
+
+
 def install() -> str:
     config.home().mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        p = startup_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(render_vbs(pythonw(), config.home()), encoding="utf-16")
+        _win_stop()
+        _win_start()
+        return f"автозапуск при входе в Windows: {p}"
     if sys.platform == "darwin":
         p = plist_path()
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -86,6 +141,10 @@ def install() -> str:
 
 
 def uninstall() -> str:
+    if sys.platform == "win32":
+        _win_stop()
+        startup_path().unlink(missing_ok=True)
+        return "автозапуск снят"
     if sys.platform == "darwin":
         p = plist_path()
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(p)], capture_output=True)
@@ -97,4 +156,6 @@ def uninstall() -> str:
 
 
 def installed() -> bool:
+    if sys.platform == "win32":
+        return startup_path().exists()
     return (plist_path() if sys.platform == "darwin" else unit_path()).exists()

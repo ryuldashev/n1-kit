@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -91,9 +92,14 @@ def _run(cfg: dict, prompt: str, mode: str | None = None):
     cmd = build_cmd(cfg, prompt)
     if mode:
         cmd[cmd.index("--permission-mode") + 1] = mode
+    env = build_env(cfg)
+    if sys.platform == "win32":  # resolve claude.exe / claude.cmd and keep the daemon console-less
+        found = shutil.which(cmd[0], path=env.get("PATH")) or shutil.which(cmd[0], path=str(Path.home() / ".local" / "bin"))
+        cmd[0] = found or cmd[0]
+    extra = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
     return subprocess.run(cmd, cwd=str(Path(cfg["workspace"]).expanduser()),
-                          env=build_env(cfg), capture_output=True, text=True,
-                          timeout=cfg["timeout_sec"], stdin=subprocess.DEVNULL)
+                          env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=cfg["timeout_sec"], stdin=subprocess.DEVNULL, **extra)
 
 
 def run_agent(prompt: str, cfg: dict) -> tuple[bool, str]:
