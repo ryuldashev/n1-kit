@@ -1,29 +1,38 @@
 #!/usr/bin/env bash
 # N1 bootstrap:  curl -fsSL https://n1.marshub.uz/install | bash
-# Clones (or updates) the kit into ~/n1-kit and runs ./install.sh.
+# Fetches (or updates) the kit into ~/n1-kit and runs ./install.sh. Follows the `stable` tag, falls back to main.
 #   N1_KIT_DIR   where to keep the kit (default ~/n1-kit)
 #   N1_KIT_REPO  git URL (default https://github.com/ryuldashev/n1-kit.git)
+#   N1_KIT_REF   tag/branch to install (default: stable, else main)
+#   N1_CLEAN=1   clean reinstall (keeps Telegram login, config, keys)
 set -euo pipefail
 
 main() {
   local dir="${N1_KIT_DIR:-$HOME/n1-kit}"
   local repo="${N1_KIT_REPO:-https://github.com/ryuldashev/n1-kit.git}"
-  local branch="${N1_KIT_BRANCH:-main}"
+  local ref="${N1_KIT_REF:-}"
 
   printf '\n  N1 · личный ИИ-агент в твоём Telegram\n\n'
   command -v git >/dev/null || {
     echo "Нужен git. Mac: xcode-select --install   Linux: sudo apt install git" >&2; exit 1; }
 
+  if [ -z "$ref" ]; then
+    if git ls-remote --exit-code --tags "$repo" stable >/dev/null 2>&1; then ref=stable; export N1_AT_STABLE=1; else ref=main; fi
+  elif [ "$ref" = stable ]; then export N1_AT_STABLE=1; fi
+
+  if [ "${N1_CLEAN:-}" = "1" ] && [ -d "$dir" ]; then
+    echo "==> Чистая переустановка: удаляю старую копию кода $dir"; rm -rf "$dir"
+  fi
   if [ -d "$dir/.git" ]; then
-    echo "==> Обновляю $dir"
+    echo "==> Обновляю $dir ($ref)"
     git -C "$dir" remote set-url origin "$repo"
-    git -C "$dir" fetch -q origin "$branch"
-    git -C "$dir" reset -q --hard "origin/$branch"
+    git -C "$dir" fetch -q --tags --force origin
+    git -C "$dir" reset -q --hard "$(git -C "$dir" rev-parse -q --verify "refs/tags/$ref^{commit}" || echo "origin/$ref")"
   elif [ -e "$dir" ]; then
     echo "$dir уже есть, но это не git-папка. Переименуй её или задай N1_KIT_DIR=другая/папка" >&2; exit 1
   else
-    echo "==> Скачиваю N1 в $dir"
-    git clone -q --depth 1 -b "$branch" "$repo" "$dir"
+    echo "==> Скачиваю N1 в $dir ($ref)"
+    git clone -q --depth 1 -b "$ref" "$repo" "$dir"
   fi
 
   cd "$dir"
