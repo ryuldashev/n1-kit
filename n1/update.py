@@ -105,3 +105,10 @@ def report_last_result() -> None:
         return
     telemetry.send("update_ok" if r.get("ok") else "step_fail", "update_apply", r.get("tail", ""))
     p.unlink(missing_ok=True)
+
+
+def mark_installed() -> None:
+    """Installer, when it installed the `stable` tag: remember its id so the first check is not a pointless update."""
+    sha = fetch_sha()
+    if sha:
+        (config.home() / "release.json").write_text(json.dumps({"sha": sha}), encoding="utf-8")

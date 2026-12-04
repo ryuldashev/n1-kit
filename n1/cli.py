@@ -70,6 +70,7 @@ def cmd_report(a) -> None:
         print(f"\nОтчёт отправлен в Telegram ({'Избранное' if a.chat == 'me' else a.chat}) — перешли его тому, кто помогает.")
     else:
         print(f"\nВ Telegram не ушло ({r.get('error')}). Сделай скриншот этого окна и пришли его.")
+        sys.exit(1)
 
 
 def cmd_logs(a) -> None:
