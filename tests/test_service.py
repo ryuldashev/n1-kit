@@ -20,8 +20,10 @@ def test_windows_startup_entry(tmp_path, monkeypatch):
     assert v.rstrip().endswith(", 0, False") and "N1_HOME" in v
     p = service.startup_path()
     p.parent.mkdir(parents=True)
-    p.write_text(v, encoding="utf-16")
-    assert p.read_text(encoding="utf-16") == v and "Иван" in p.read_text(encoding="utf-16")
+    with p.open("w", encoding="utf-16", newline="") as f:
+        f.write(v)
+    back = p.open(encoding="utf-16", newline="").read()
+    assert back == v and "Иван" in back
 
 
 def test_windows_install_uninstall_symmetric(tmp_path, monkeypatch):

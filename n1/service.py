@@ -119,7 +119,8 @@ def install() -> str:
     if sys.platform == "win32":
         p = startup_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(render_vbs(pythonw(), config.home()), encoding="utf-16")
+        with p.open("w", encoding="utf-16", newline="") as f:
+            f.write(render_vbs(pythonw(), config.home()))
         _win_stop()
         _win_start()
         return f"автозапуск при входе в Windows: {p}"
