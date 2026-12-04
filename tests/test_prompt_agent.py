@@ -19,7 +19,7 @@ def test_prompt_uses_config_owner(cfg):
 def test_no_hardcoded_owner_in_source():
     src = Path(agent.__file__).parent
     for f in src.glob("*.py"):
-        assert ("Рус" + "лан") not in f.read_text(), f
+        assert ("Рус" + "лан") not in f.read_text(encoding="utf-8"), f
 
 
 def test_agent_cmd_and_env(cfg, tmp_path):

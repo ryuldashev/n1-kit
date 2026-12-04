@@ -178,12 +178,17 @@ Begin 'Ярлыки на рабочем столе'
 $desktop = [Environment]::GetFolderPath('Desktop')
 $ws = New-Object -ComObject WScript.Shell
 function New-Shortcut($name, $script, $desc) {
-  $lnk = $ws.CreateShortcut((Join-Path $desktop ($name + '.lnk')))
+  # WScript.Shell saves via the ANSI codepage: write an ASCII temp name, then rename to the Unicode one
+  $final = Join-Path $desktop ($name + '.lnk')
+  $tmp = Join-Path $desktop ('n1-tmp-' + [guid]::NewGuid().ToString('N') + '.lnk')
+  if (Test-Path -LiteralPath $final) { Remove-Item -LiteralPath $final -Force }
+  $lnk = $ws.CreateShortcut($tmp)
   $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $lnk.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $Kit ('windows\' + $script)) + '"'
   $lnk.WorkingDirectory = $Kit
   $lnk.Description = $desc
   $lnk.Save()
+  Move-Item -LiteralPath $tmp -Destination $final -Force
 }
 New-Shortcut 'N1 — отчёт' 'report.ps1' 'Отправить отчёт о работе N1 в Избранное'
 New-Shortcut 'N1 — перезапуск' 'restart.ps1' 'Перезапустить N1'
