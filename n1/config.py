@@ -75,13 +75,13 @@ def save_config(cfg: dict, path: Path | None = None) -> None:
 
 def load_secrets() -> dict:
     p = secrets_path()
-    return json.loads(p.read_text()) if p.exists() else {}
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
 def save_secrets(data: dict) -> None:
     p = secrets_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f)
     os.chmod(p, 0o600)

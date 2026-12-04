@@ -18,7 +18,7 @@ def deepseek_key() -> str | None:
         return os.environ["DEEPSEEK_API_KEY"].strip()
     f = config.home() / "deepseek.key"
     if f.exists():
-        return "".join(f.read_text().split())
+        return "".join(f.read_text(encoding="utf-8").split())
     if sys.platform == "darwin":
         r = subprocess.run(["security", "find-generic-password", "-s", "n1-deepseek", "-a",
                             os.environ.get("USER", ""), "-w"], capture_output=True, text=True)

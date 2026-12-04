@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from . import config, ipc
+from . import config, ipc, telemetry, update
 from .agent import run_agent
 from .prompt import build_prompt
 from .triggers import decide
@@ -212,7 +214,10 @@ class Daemon:
                 window = fmt_line(await self.sender_name(replied), "▶ " + await self.text_of(replied))
             prompt = build_prompt(cfg, {"chat_id": chat, "msg_id": msg.id, "task": task}, title,
                                   replied=window, window=window, history="\n".join(hist))
+            telemetry.send("task_start")
+            t0 = time.time()
             ok, answer = await asyncio.to_thread(run_agent, prompt, cfg)
+            telemetry.send("task_ok" if ok else "task_fail", duration_ms=(time.time() - t0) * 1000)
             sent = True
             if not (ok and answer.strip() == "SKIP"):
                 s = await self.client.send_message(chat, chunk(answer) + "\n\n" + cfg["signature"],
@@ -237,6 +242,20 @@ class Daemon:
         except Exception as e:  # noqa: BLE001 - welcome is best effort
             log.warning("welcome failed: %s", e)
 
+    async def heartbeat(self) -> None:
+        while True:
+            telemetry.send("daemon_alive")
+            await asyncio.sleep(30 * 60)
+
+    async def autoupdate(self) -> None:
+        while True:
+            try:
+                r = await asyncio.to_thread(update.check_and_update)
+                log.info("autoupdate: %s", r)
+            except Exception as e:  # noqa: BLE001 - an update problem must never take the agent down
+                log.warning("autoupdate error: %s", e)
+            await asyncio.sleep(update.CHECK_EVERY)
+
     async def run(self) -> None:
         from telethon import TelegramClient, events
 
@@ -244,6 +263,11 @@ class Daemon:
         if not sec.get("api_id"):
             raise SystemExit("нет ~/.n1/secrets.json — запусти `n1 init`")
         lock = acquire_lock(config.home() / "daemon.lock")
+        for _ in range(30 if os.environ.get("N1_WAIT_LOCK") else 0):  # right after an update the old daemon is still exiting
+            if lock is not None:
+                break
+            await asyncio.sleep(1)
+            lock = acquire_lock(config.home() / "daemon.lock")
         if lock is None:
             raise SystemExit("демон уже запущен")
         self._lock = lock  # keep the handle open for the whole process lifetime
@@ -252,7 +276,7 @@ class Daemon:
         if not await self.client.is_user_authorized():
             raise SystemExit("нет входа в Telegram — запусти `n1 login`")
         self.me = await self.client.get_me()
-        raw = json.loads(config.config_path().read_text()) if config.config_path().exists() else {}
+        raw = json.loads(config.config_path().read_text(encoding="utf-8")) if config.config_path().exists() else {}
         if raw.get("owner_id") != self.me.id or not raw.get("owner_name"):
             raw["owner_id"] = self.me.id
             raw.setdefault("owner_name", self.me.first_name or "владелец")
@@ -263,13 +287,27 @@ class Daemon:
         server = await ipc.serve(config.socket_path(), self.on_ipc)
         log.info("n1 up: owner=%s triggers=%s", cfg["owner_name"], cfg["triggers"])
         await self.welcome(cfg)
+        telemetry.send("daemon_start")
+        update.report_last_result()
+        bg = [asyncio.ensure_future(self.heartbeat())]
+        if not update.disabled():
+            bg.append(asyncio.ensure_future(self.autoupdate()))
         try:
             await self.client.run_until_disconnected()
         finally:
+            for t in bg:
+                t.cancel()
             server.close()
 
 
 def main() -> None:
     kw = {"filename": str(config.log_path()), "encoding": "utf-8"} if sys.platform == "win32" else {}
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", **kw)
-    asyncio.run(Daemon().run())
+    try:
+        asyncio.run(Daemon().run())
+    except SystemExit:
+        raise
+    except BaseException as e:
+        log.exception("daemon crashed")
+        telemetry.send("daemon_crash", error=f"{type(e).__name__}: {e}", block=True)
+        raise

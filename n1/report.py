@@ -26,7 +26,14 @@ def log_tail(n: int = 40) -> str:
     p = config.log_path()
     if not p.exists():
         return "(лога нет — демон ни разу не запускался)"
-    return "\n".join(p.read_text(errors="replace").splitlines()[-n:])
+    return "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+
+
+def install_log_tail(n: int = 25) -> str:
+    logs = sorted((config.home() / "logs").glob("install-*.log")) if (config.home() / "logs").is_dir() else []
+    if not logs:
+        return "(лога установки нет)"
+    return f"{logs[-1].name}:\n" + "\n".join(logs[-1].read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
 
 
 def build(lines: int = 40) -> str:
@@ -37,4 +44,5 @@ def build(lines: int = 40) -> str:
     out = [head, f"{socket.gethostname()} · {platform.system()} {platform.release()} · {time.strftime('%Y-%m-%d %H:%M')}", ""]
     out += [("✅ " if ok else "❌ ") + name + ("" if ok else f" → {hint}") for ok, name, hint in rows]
     out += ["", f"Лог ({config.log_path()}), последние строки:", log_tail(lines)]
+    out += ["", "Лог установки, последние строки:", install_log_tail()]
     return redact("\n".join(out))

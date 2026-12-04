@@ -127,13 +127,13 @@ def install() -> str:
     if sys.platform == "darwin":
         p = plist_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(render_plist(sys.executable, config.home(), _path_env()))
+        p.write_text(render_plist(sys.executable, config.home(), _path_env()), encoding="utf-8")
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(p)], capture_output=True)
         r = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(p)], capture_output=True, text=True)
         return f"launchd: {p}" + ("" if r.returncode == 0 else f" (ошибка: {r.stderr.strip()})")
     p = unit_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(render_unit(sys.executable, config.home(), _path_env()))
+    p.write_text(render_unit(sys.executable, config.home(), _path_env()), encoding="utf-8")
     for cmd in (["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "n1.service"],
                 ["systemctl", "--user", "restart", "n1.service"]):
         subprocess.run(cmd, capture_output=True)

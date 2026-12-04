@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config, ipc, service
 
 
-def checks() -> list[tuple[bool, str, str]]:
+def checks(smoke: bool = False) -> list[tuple[bool, str, str]]:
     """(ok, name, hint)"""
     out: list[tuple[bool, str, str]] = []
     cfg = config.load_config()
@@ -31,6 +31,8 @@ def checks() -> list[tuple[bool, str, str]]:
     if cfg["provider"] == "deepseek":
         from .agent import deepseek_key
         out.append((bool(deepseek_key()), "ключ DeepSeek", "положи ключ в ~/.n1/deepseek.key (chmod 600)"))
+    if smoke:  # environment completeness only: no daemon / autostart / kill-switch rows
+        return out
     out.append((not config.kill_path().exists(), "kill switch выключен (файла PAUSE нет)", "n1 resume"))
     out.append((service.installed(), "автозапуск установлен", "n1 service install"))
     r = ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=5)
@@ -38,9 +40,9 @@ def checks() -> list[tuple[bool, str, str]]:
     return out
 
 
-def run() -> int:
+def run(smoke: bool = False) -> int:
     bad = 0
-    for ok, name, hint in checks():
+    for ok, name, hint in checks(smoke):
         print(("OK   " if ok else "FAIL ") + name + ("" if ok else f"   -> {hint}"))
         bad += not ok
     print("\nВсё в порядке." if not bad else f"\nПроблем: {bad}")

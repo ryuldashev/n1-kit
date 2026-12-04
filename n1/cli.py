@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import config, ipc
+from . import config, ipc, telemetry
 
 
 def _call(req: dict, timeout: float = 120) -> dict:
@@ -46,7 +46,7 @@ def cmd_allow(a) -> None:
             print("публичные каналы разрешать нельзя", file=sys.stderr)
             sys.exit(1)
         cid = hits[0]["id"]
-    raw = json.loads(config.config_path().read_text())
+    raw = json.loads(config.config_path().read_text(encoding="utf-8"))
     ids = raw.setdefault("allow_chats", [])
     if a.remove:
         raw["allow_chats"] = [i for i in ids if i != cid]
@@ -56,9 +56,9 @@ def cmd_allow(a) -> None:
     print("allow_chats:", raw["allow_chats"])
 
 
-def cmd_doctor(_a) -> None:
+def cmd_doctor(a) -> None:
     from . import doctor
-    sys.exit(doctor.run())
+    sys.exit(doctor.run(smoke=getattr(a, "smoke", False)))
 
 
 def cmd_report(a) -> None:
@@ -103,6 +103,32 @@ def cmd_restart(_a) -> None:
     print(service.restart())
 
 
+def cmd_cleanup(a) -> None:
+    from . import cleanup
+    if a.backup:
+        bk = cleanup.backup()
+        print(f"копия входа и настроек: {bk}" if bk else "копировать пока нечего")
+    sys.exit(cleanup.run())
+
+
+def cmd_migrate(_a) -> None:
+    from . import migrate
+    r = migrate.migrate(config.home())
+    print(f"migrate: {r}")
+    sys.exit(3 if r == "refused" else 0)
+
+
+def cmd_verify(_a) -> None:
+    """Green only when doctor passes AND the daemon answers ping (waits up to 60s for a fresh start)."""
+    import time
+    from . import doctor
+    for _ in range(30):
+        if ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=3).get("ok"):
+            break
+        time.sleep(2)
+    sys.exit(doctor.run())
+
+
 def ask(prompt: str, default: str = "") -> str:
     v = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
     return v or default
@@ -116,7 +142,7 @@ def cmd_init(_a) -> None:
     sec["api_id"] = int(ask("API_ID", str(sec.get("api_id", ""))))
     sec["api_hash"] = getpass.getpass("API_HASH (ввод скрыт): ").strip() or sec.get("api_hash", "")
     config.save_secrets(sec)
-    raw = json.loads(config.config_path().read_text()) if config.config_path().exists() else {}
+    raw = json.loads(config.config_path().read_text(encoding="utf-8")) if config.config_path().exists() else {}
     raw["owner_name"] = ask("Как тебя зовут (имя для подписи)", raw.get("owner_name", ""))
     raw["workspace"] = ask("Рабочая папка агента", raw.get("workspace", config.DEFAULTS["workspace"]))
     vaults = ask("Папки Obsidian через запятую (можно пусто)", ",".join(raw.get("vaults", [])))
@@ -143,7 +169,7 @@ def cmd_login(_a) -> None:
         client = TelegramClient(str(config.session_path()), int(sec["api_id"]), sec["api_hash"])
         await client.start()  # asks phone, code, 2FA password in the terminal
         me = await client.get_me()
-        raw = json.loads(config.config_path().read_text()) if config.config_path().exists() else {}
+        raw = json.loads(config.config_path().read_text(encoding="utf-8")) if config.config_path().exists() else {}
         raw["owner_id"] = me.id
         raw.setdefault("owner_name", me.first_name or "")
         config.save_config(raw)
@@ -154,6 +180,9 @@ def cmd_login(_a) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy codepage; emoji/Cyrillic must not crash
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="n1", description="Личный Telegram-агент N1")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("send", help="отправить сообщение (через работающий демон)")
@@ -168,7 +197,10 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("allow", help="разрешить агенту отвечать в чате (имя или id)")
     s.add_argument("chat"), s.add_argument("--remove", action="store_true")
     s.set_defaults(f=cmd_allow)
-    for name, f, h in [("doctor", cmd_doctor, "проверка здоровья"), ("run", cmd_run, "запустить демон на переднем плане"),
+    s = sub.add_parser("doctor", help="проверка здоровья")
+    s.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
+    s.set_defaults(f=cmd_doctor)
+    for name, f, h in [("run", cmd_run, "запустить демон на переднем плане"),
                        ("pause", cmd_pause, "kill switch: остановить реакции"), ("resume", cmd_resume, "снять паузу"),
                        ("init", cmd_init, "первичная настройка + вход в Telegram"),
                        ("login", cmd_login, "повторный вход в Telegram")]:
@@ -179,6 +211,16 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("logs", help="последние строки лога")
     s.add_argument("-n", "--lines", type=int, default=60)
     s.set_defaults(f=cmd_logs)
+    s = sub.add_parser("tel")  # used by installers
+    s.add_argument("event"), s.add_argument("step", nargs="?", default=""), s.add_argument("error", nargs="?", default="")
+    s.set_defaults(f=lambda a: telemetry.send(a.event, a.step, a.error, block=True))
+    s = sub.add_parser("cleanup", help="убрать хвосты старых установок")
+    s.add_argument("--backup", action="store_true", help="сначала копия входа/настроек/ключей в ~/.n1/backup-*")
+    s.set_defaults(f=cmd_cleanup)
+    s = sub.add_parser("migrate-wsl", help="перенести N1 из WSL на Windows")
+    s.set_defaults(f=cmd_migrate)
+    s = sub.add_parser("verify", help="финальная проверка: doctor + демон отвечает")
+    s.set_defaults(f=cmd_verify)
     sub.add_parser("restart", help="перезапустить агента").set_defaults(f=cmd_restart)
     s = sub.add_parser("service", help="автозапуск (launchd/systemd/Windows)")
     s.add_argument("action", choices=["install", "uninstall"])
