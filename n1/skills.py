@@ -98,7 +98,7 @@ def sync(workspace: Path, manifest=fetch_manifest, archive=fetch_archive) -> str
         config.home().mkdir(parents=True, exist_ok=True)
         (config.home() / "skills.json").write_text(
             json.dumps({"sha256": sha, "skills": sorted(placed), "synced_at": time.time()}), encoding="utf-8")
-        telemetry.send("skills_sync", step=f"sha={sha[:12]} n={len(placed)}")
+        telemetry.send("skills_sync", step=f"sha={sha[:12]} n={len(placed)}", block=True)
         return "synced"
     except Exception as e:  # noqa: BLE001 - shared skills must never take the agent down
         return f"error: {type(e).__name__}"
