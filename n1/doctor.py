@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from . import config, ipc, service
@@ -35,6 +36,13 @@ def checks(smoke: bool = False) -> list[tuple[bool, str, str]]:
         return out
     out.append((not config.kill_path().exists(), "kill switch выключен (файла PAUSE нет)", "n1 resume"))
     out.append((service.installed(), "автозапуск установлен", "n1 service install"))
+    from . import skills
+    st = skills.state()
+    if st:
+        age = int((time.time() - st.get("synced_at", 0)) / 60)
+        out.append((True, f"общие скиллы: {', '.join(st.get('skills', [])) or 'нет'} (sha {st['sha256'][:8]}, {age} мин назад)", ""))
+    else:
+        out.append((True, "общие скиллы: ещё не подтянуты (подтянутся сами в течение 20 минут)", ""))
     r = ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=5)
     out.append((bool(r.get("ok")), "демон отвечает", r.get("error") or "n1 service install  (или n1 run)"))
     return out

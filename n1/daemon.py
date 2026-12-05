@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, ipc, telemetry, update
+from . import config, ipc, skills, telemetry, update
 from .agent import run_agent
 from .prompt import build_prompt
 from .triggers import decide
@@ -200,7 +200,7 @@ class Daemon:
     async def handle(self, event, cfg: dict, task: str, replied) -> None:
         msg, chat = event.message, event.chat_id
         async with self.sem:
-            log.info("task chat=%s msg=%s: %s", chat, msg.id, task[:120])
+            log.info("task chat=%s msg=%s len=%s", chat, msg.id, len(task))
             await self.react(event.input_chat or chat, msg.id, REACT_START)
             ent = await event.get_chat()
             title = getattr(ent, "title", None) or getattr(ent, "first_name", None) or str(chat)
@@ -247,6 +247,12 @@ class Daemon:
             telemetry.send("daemon_alive")
             await asyncio.sleep(10 * 60)
 
+    async def skillsync(self) -> None:
+        while True:
+            r = await asyncio.to_thread(skills.sync, Path(self.cfg()["workspace"]))
+            log.info("skills: %s", r)
+            await asyncio.sleep(update.CHECK_EVERY)
+
     async def autoupdate(self) -> None:
         while True:
             try:
@@ -292,6 +298,8 @@ class Daemon:
         bg = [asyncio.ensure_future(self.heartbeat())]
         if not update.disabled():
             bg.append(asyncio.ensure_future(self.autoupdate()))
+        if not skills.disabled():
+            bg.append(asyncio.ensure_future(self.skillsync()))
         try:
             await self.client.run_until_disconnected()
         finally:
