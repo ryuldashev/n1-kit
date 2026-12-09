@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import config, ipc, peer, policy, telemetry
+from . import config, guest, ipc, peer, policy, telemetry
 
 
 def _call(req: dict, timeout: float = 120) -> dict:
@@ -57,6 +57,32 @@ def cmd_allow(a) -> None:
     print("allow_chats:", raw["allow_chats"])
 
 
+def user_id(who: str) -> int:
+    if who.isdigit():
+        return int(who)
+    hits = [h for h in _call({"cmd": "find", "q": who})["results"] if h["kind"] == "user"]
+    if len(hits) != 1:
+        print("нужен ровно один человек, найдено: " + ", ".join(f"{h['id']} {h['name']}" for h in hits), file=sys.stderr)
+        sys.exit(1)
+    return hits[0]["id"]
+
+
+def cmd_share(a) -> None:
+    """Values are not printed back; without a value in the command it is asked for, so it stays out of the shell history."""
+    if a.who is None:
+        for uid, mine in peer.shared().items():
+            print(f"{uid}: {', '.join(mine)}")
+        return
+    uid = user_id(a.who)
+    if a.fact:
+        value = None if a.remove else (a.value or getpass.getpass(f"{a.fact} (ввод не виден): ").strip())
+        if value == "":
+            print("пустое значение, ничего не изменено", file=sys.stderr)
+            sys.exit(1)
+        peer.set_fact(uid, a.fact, value)
+    print("открыто этому человеку:", ", ".join(peer.facts(uid)) or "ничего")
+
+
 def cmd_trust(a) -> None:
     if a.who is None:
         print("trust:", config.load_config()["trust"] or "никому (агент гостям не отвечает)")
@@ -64,13 +90,7 @@ def cmd_trust(a) -> None:
             print("Альфа: до 1 января 2027 открыт доступ техпомощи разработчику N1 (здоровье и версия). "
                   "Отключить: n1 trust \"Имя\" 0")
         return
-    uid = int(a.who) if a.who.isdigit() else None
-    if uid is None:
-        hits = [h for h in _call({"cmd": "find", "q": a.who})["results"] if h["kind"] == "user"]
-        if len(hits) != 1:
-            print("нужен ровно один человек, найдено: " + ", ".join(f"{h['id']} {h['name']}" for h in hits), file=sys.stderr)
-            sys.exit(1)
-        uid = hits[0]["id"]
+    uid = user_id(a.who)
     try:
         trust = peer.set_trust(uid, a.level)
     except ValueError as e:
@@ -78,8 +98,13 @@ def cmd_trust(a) -> None:
         sys.exit(1)
     print("trust:", trust or "никому")
     if a.level:
-        print("Теперь этот человек может написать тебе в личку: «Мон, как здоровье?» — агент ответит отчётом. "
-              "Чаты, файлы и заметки гостю недоступны. Отключить: n1 trust <кто> 0")
+        call = config.load_config()["agent_name"] or "полное имя агента (задай: n1 name)"
+        print(f"Теперь этот человек может написать тебе в личку: «{call}, как здоровье?» — агент ответит отчётом.")
+        if a.level == 2:
+            print(f"И дать текстовую задачу: «{call}, придумай идею поста». Она идёт за счёт твоей подписки: до {guest.DAILY_MAX} в день, "
+                  "большие объёмы агент урезает до одной штуки. О каждой придёт запись в Избранное. "
+                  "Свои данные для документов открываешь сам: n1 share <кто> email")
+        print("Чаты, файлы и заметки гостю недоступны. Отключить: n1 trust <кто> 0")
 
 
 def check_name(name: str) -> str:
@@ -278,9 +303,13 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("allow", help="разрешить агенту отвечать в чате (имя или id)")
     s.add_argument("chat"), s.add_argument("--remove", action="store_true")
     s.set_defaults(f=cmd_allow)
-    s = sub.add_parser("trust", help="кому можно спрашивать твоего агента о здоровье (0 = никому, 1 = техпомощь)")
+    s = sub.add_parser("trust", help="что человек может просить у твоего агента (0 = ничего, 1 = здоровье и версия, 2 = ещё и текстовые задачи)")
     s.add_argument("who", nargs="?"), s.add_argument("level", nargs="?", type=int, default=1)
     s.set_defaults(f=cmd_trust)
+    s = sub.add_parser("share", help="какие твои данные агент может дать гостю: n1 share <кто> email; закрыть: --remove")
+    s.add_argument("who", nargs="?"), s.add_argument("fact", nargs="?"), s.add_argument("value", nargs="?")
+    s.add_argument("--remove", action="store_true")
+    s.set_defaults(f=cmd_share)
     s = sub.add_parser("name", help="полное имя агента, например «Ном Тахирович»")
     s.add_argument("name", nargs="?")
     s.set_defaults(f=cmd_name)

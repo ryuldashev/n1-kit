@@ -52,7 +52,7 @@ DEFAULTS = {
     "timeout_sec": 900,
     "context_messages": 15,
     "max_parallel": 2,
-    "trust": {},                 # {"<telegram user id>": 1}: who may ask this agent for a health report
+    "trust": {},                 # {"<telegram user id>": level}: 1 = health and version, 2 = also text tasks, see peer.py
     "agent_name": "",            # full name guests call; default: "Ном" + patronymic from owner_name, e.g. "Ном Тахирович"
     "updates": {"kit": "auto", "skills": "auto"},  # auto | ask | off, see policy.py
     "transcribe_cmd": "",        # optional fallback for voice, e.g. "whisper-cli {file}" -> prints text

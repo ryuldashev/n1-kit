@@ -11,8 +11,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, ipc, peer, policy, skills, telemetry, update
-from .agent import AgentResult, failure_text, run_agent
+from . import config, guest, ipc, peer, policy, skills, telemetry, update
+from .agent import AgentResult, build_env, failure_text, run_agent
 from .prompt import build_prompt
 from .triggers import decide
 
@@ -72,6 +72,7 @@ class Daemon:
         self.names: dict[int, str] = {}
         self.peer_limit = peer.Limiter()
         self.agent_sends: dict = {}  # chat id -> messages sent there through `n1 send`
+        self.guest_running = False
         self.active = 0  # tasks accepted and not yet finished (running or waiting for a slot)
 
     # ---------------------------------------------------------------- helpers
@@ -275,7 +276,7 @@ class Daemon:
         hist = []
         for x in reversed(await self.client.get_messages(chat, limit=cfg["context_messages"], max_id=msg.id)):
             t = await self.text_of(x) if not x.voice else (x.text or "[голосовое]")
-            if t:
+            if t and not t.startswith("Журнал. "):  # a guest's words must not reach the owner's agent as context
                 hist.append(fmt_line(await self.sender_name(x), t))
         window = ""
         if replied:
@@ -297,19 +298,23 @@ class Daemon:
         return res
 
     async def on_incoming(self, event) -> None:
-        """A trusted person addresses this agent, privately or in an allowed group. No LLM, no reading of other chats."""
+        """A trusted person addresses this agent, privately or in an allowed group. Never starts the owner's agent."""
         msg = event.message
         if msg.out or config.kill_path().exists():
             return
         cfg = self.cfg()
         if not event.is_private and event.chat_id not in cfg["allow_chats"]:
             return
-        if peer.level(cfg, event.sender_id) < 1:
+        level = peer.level(cfg, event.sender_id)
+        if level < 1:
             return
         task = peer.parse(msg.text, cfg, group=not event.is_private)
         if not task or not self.peer_limit.allow(event.sender_id):
             return
-        kind = peer.classify(task)
+        if level >= 2 and event.is_private and not peer.plain_question(task):
+            await self.guest_task(event, cfg, task)
+            return
+        kind = peer.plain_question(task) or peer.classify(task)
         text = await asyncio.to_thread(peer.answer, kind) if kind else peer.refusal(cfg)
         who = await self.sender_name(msg)
         for chat, body in ((event.chat_id, text),
@@ -318,6 +323,38 @@ class Daemon:
             s = await self.client.send_message(chat, chunk(body) + "\n\n" + cfg["signature"])
             self.own_sent.add(s.id)
         telemetry.send("peer_task_ok" if kind else "peer_task_refused")
+
+    async def guest_task(self, event, cfg: dict, task: str) -> None:
+        msg = event.message
+        who = await self.sender_name(msg)
+        if self.guest_running:
+            out = guest.Outcome("busy", "Сейчас делаю другую задачу, пришли эту чуть позже.", "parallel")
+        else:
+            self.guest_running = True
+            self.active += 1  # an update must not restart the daemon in the middle
+            try:
+                await self.react(event.chat_id, msg.id, REACT_START)
+                out = await asyncio.to_thread(self.run_guest, cfg, event.sender_id, task)
+            except Exception as e:  # noqa: BLE001 - the guest must always see an outcome
+                log.exception("guest task failed")
+                out = guest.Outcome("fail", "Сейчас не могу выполнить. Владелец это увидит.", type(e).__name__)
+            finally:
+                self.guest_running = False
+                self.active -= 1
+        for chat, body in ((event.chat_id, out.text), ("me", guest.journal(who, event.sender_id, task, out))):
+            try:
+                s = await self.client.send_message(chat, chunk(body) + "\n\n" + cfg["signature"])
+                self.own_sent.add(s.id)
+            except Exception as e:  # noqa: BLE001 - the journal goes out even when the reply did not
+                log.warning("guest message not sent: %s", e)
+        telemetry.send("peer_task_ok" if out.kind in ("do", "part") else "peer_task_refused", step=out.kind)
+
+    @staticmethod
+    def run_guest(cfg: dict, sender_id, task: str) -> guest.Outcome:
+        deepseek = cfg["provider"] == "deepseek"
+        return guest.run(task, sender_id, config.home() / "guest_usage.json", claude=cfg["claude"],
+                         model=cfg["deepseek_model"] if deepseek else cfg["model"],
+                         env=build_env(cfg, base=guest.clean_env()), facts=peer.facts(sender_id))
 
     # ---------------------------------------------------------------- lifecycle
     async def welcome(self, cfg: dict) -> None:

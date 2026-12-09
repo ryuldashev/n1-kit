@@ -1,8 +1,8 @@
 """Guest requests: another person addresses this agent by its full name ("Ном Тахирович, ...") in a private chat
 with the owner or in a group the owner allowed.
 
-Level 1 only: a closed list of answers built without the LLM agent, so a guest can never reach the
-owner's files, chats or `n1 send`. The level comes from the owner's config, never from the message.
+Level 1: a closed list of answers built without any LLM. Level 2: also free text tasks, in a private chat only, run by
+guest.py in a sandbox. Neither can reach the owner's files, chats or `n1 send`. The level comes from the owner's config, never from the message.
 Off by default: with an empty `trust` map the daemon ignores every incoming message.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from .triggers import PATRONYMIC, SEP, parse_task
 # "Ном Тахирович, ...": in a private chat there is one foreign agent, so while the owner has not named it any patronymic fits
 ANY_FULL_NAME = re.compile(rf"\s*(?:ном|nom)\s+\w+(?:{PATRONYMIC})\b{SEP}(.+)", re.I | re.S)
 AGENT_SIGNATURE = "— ассистент"  # any agent's reply carries it: two agents must never answer each other
-MAX_LEVEL = 1
+MAX_LEVEL = 2
 RATE_MAX, RATE_WINDOW = 5, 600
 # Alpha only: trust agreed between two owners in person and delivered with an update. One entry is one guest on one
 # install, it expires by itself, the owner is told about it in Saved Messages, and the owner's `n1 trust` always wins.
@@ -31,6 +31,9 @@ ALPHA_GRANTS = {
 PRIVATE = re.compile(r"чат|переписк|сообщен|контакт|файл|папк|ключ|парол|токен|пришли|покажи|отправ|напиши", re.I)
 HEALTH = re.compile(r"здоров|как дела|как ты|жив|статус|health|status|doctor", re.I)
 VERSION = re.compile(r"верси|version|обнов", re.I)
+# At level 2 free text is a task, so only the plain question itself counts: "обнови текст" must not answer with a version
+PLAIN = {"health": re.compile(r"(?:как\s+)?(?:тво[её]\s+)?здоровье|как\s+(?:дела|ты)|ты\s+жив|статус|health|status|doctor", re.I),
+         "version": re.compile(r"(?:какая\s+)?(?:у\s+тебя\s+)?версия|version", re.I)}
 
 
 def _sha(text: str) -> str:
@@ -91,6 +94,33 @@ def classify(task: str) -> str | None:
     return None
 
 
+def plain_question(task: str) -> str | None:
+    text = task.strip(" \n?!.")
+    return next((k for k, rx in PLAIN.items() if rx.fullmatch(text)), None)
+
+
+def shared() -> dict:
+    """{"<telegram user id>": {"email": "..."}}: facts the owner opened for a level 2 guest. Kept with the secrets, not in the config."""
+    return config.load_secrets().get("share", {})
+
+
+def facts(sender_id) -> dict:
+    return dict(shared().get(str(sender_id), {}))
+
+
+def set_fact(user_id: int, name: str, value: str | None) -> None:
+    """Open one fact for one guest; None closes it."""
+    raw = config.load_secrets()
+    mine = raw.setdefault("share", {}).setdefault(str(user_id), {})
+    if value is None:
+        mine.pop(name, None)
+    else:
+        mine[name] = value
+    if not mine:
+        del raw["share"][str(user_id)]
+    config.save_secrets(raw)
+
+
 def health_lines() -> list[str]:
     """Doctor rows without the log tail (old logs hold task text) and without home paths."""
     from . import doctor
@@ -106,7 +136,7 @@ def answer(kind: str) -> str:
 
 def set_trust(user_id: int, lvl: int) -> dict:
     if not 0 <= lvl <= MAX_LEVEL:
-        raise ValueError(f"уровень 0 или {MAX_LEVEL}")
+        raise ValueError(f"уровень от 0 до {MAX_LEVEL}")
     p = config.config_path()
     raw = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     trust = raw.setdefault("trust", {})

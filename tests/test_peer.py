@@ -106,7 +106,7 @@ def test_set_trust_stores_numeric_id_and_removes(cfg):
     assert config.load_config()["trust"] == {str(GUEST): 1}
     assert peer.set_trust(GUEST, 0) == {}
     with pytest.raises(ValueError):
-        peer.set_trust(GUEST, 3)  # levels above 1 are not built yet
+        peer.set_trust(GUEST, 3)  # "acts as me" is not built yet
 
 
 def test_old_config_without_trust_keys_is_silent(tmp_path, monkeypatch):
