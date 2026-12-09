@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from . import config, ipc, peer, skills, telemetry, update
-from .agent import run_agent
+from .agent import AgentResult, failure_text, run_agent
 from .prompt import build_prompt
 from .triggers import decide
 
@@ -62,6 +62,7 @@ class Daemon:
         self.sem: asyncio.Semaphore | None = None
         self.names: dict[int, str] = {}
         self.peer_limit = peer.Limiter()
+        self.active = 0  # tasks accepted and not yet finished (running or waiting for a slot)
 
     # ---------------------------------------------------------------- helpers
     def cfg(self) -> dict:
@@ -196,36 +197,84 @@ class Daemon:
         task = decide(m, cfg)
         if not task:
             return
-        asyncio.create_task(self.handle(event, cfg, task, replied))
+        self.submit(event, cfg, task, replied)
+
+    def busy(self) -> bool:
+        return self.active > 0
+
+    def submit(self, event, cfg: dict, task: str, replied) -> asyncio.Task:
+        self.active += 1
+        t = asyncio.ensure_future(self.handle(event, cfg, task, replied))
+        t.add_done_callback(self._task_done)
+        return t
+
+    def _task_done(self, t: asyncio.Task) -> None:
+        self.active -= 1
+        if not t.cancelled() and t.exception():
+            log.error("task handler escaped: %r", t.exception())
 
     async def handle(self, event, cfg: dict, task: str, replied) -> None:
+        """Every accepted task ends in exactly one task_ok/task_fail and a final reaction."""
         msg, chat = event.message, event.chat_id
+        react_chat = event.input_chat or chat
         async with self.sem:
-            log.info("task chat=%s msg=%s len=%s", chat, msg.id, len(task))
-            await self.react(event.input_chat or chat, msg.id, REACT_START)
-            ent = await event.get_chat()
-            title = getattr(ent, "title", None) or getattr(ent, "first_name", None) or str(chat)
-            hist = []
-            for x in reversed(await self.client.get_messages(chat, limit=cfg["context_messages"], max_id=msg.id)):
-                t = await self.text_of(x) if not x.voice else (x.text or "[голосовое]")
-                if t:
-                    hist.append(fmt_line(await self.sender_name(x), t))
-            window = ""
-            if replied:
-                window = fmt_line(await self.sender_name(replied), "▶ " + await self.text_of(replied))
-            prompt = build_prompt(cfg, {"chat_id": chat, "msg_id": msg.id, "task": task}, title,
-                                  replied=window, window=window, history="\n".join(hist))
-            telemetry.send("task_start")
             t0 = time.time()
-            ok, answer = await asyncio.to_thread(run_agent, prompt, cfg)
-            telemetry.send("task_ok" if ok else "task_fail", duration_ms=(time.time() - t0) * 1000)
-            sent = True
-            if not (ok and answer.strip() == "SKIP"):
-                s = await self.client.send_message(chat, chunk(answer) + "\n\n" + cfg["signature"],
-                                                   reply_to=msg.id)
+            telemetry.send("task_start")
+            res, finished = None, False
+
+            def finish(r: AgentResult) -> None:
+                nonlocal finished
+                if finished:
+                    return
+                finished = True
+                ms = (time.time() - t0) * 1000
+                if r.ok:
+                    telemetry.send("task_ok", duration_ms=ms)
+                else:
+                    telemetry.send("task_fail", step=r.code, error=f"{r.code} status={r.status}", duration_ms=ms)
+            try:
+                res = await self._process(event, cfg, task, replied)
+            except asyncio.CancelledError:
+                finish(AgentResult(False, "", "interrupted"))
+                await self.react(react_chat, msg.id, REACT_FAIL)
+                raise
+            except Exception:  # noqa: BLE001 - the person must always see an outcome
+                log.exception("task failed chat=%s msg=%s", chat, msg.id)
+                res = AgentResult(False, failure_text("internal"), "internal")
+                try:
+                    s = await self.client.send_message(chat, chunk(res.text) + "\n\n" + cfg["signature"], reply_to=msg.id)
+                    self.own_sent.add(s.id)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("could not report the failure: %s", e)
+            finish(res)
+            await self.react(react_chat, msg.id, REACT_DONE if res.ok else REACT_FAIL)
+            log.info("done chat=%s msg=%s ok=%s code=%s", chat, msg.id, res.ok, res.code)
+
+    async def _process(self, event, cfg: dict, task: str, replied) -> AgentResult:
+        msg, chat = event.message, event.chat_id
+        log.info("task chat=%s msg=%s len=%s", chat, msg.id, len(task))
+        await self.react(event.input_chat or chat, msg.id, REACT_START)
+        ent = await event.get_chat()
+        title = getattr(ent, "title", None) or getattr(ent, "first_name", None) or str(chat)
+        hist = []
+        for x in reversed(await self.client.get_messages(chat, limit=cfg["context_messages"], max_id=msg.id)):
+            t = await self.text_of(x) if not x.voice else (x.text or "[голосовое]")
+            if t:
+                hist.append(fmt_line(await self.sender_name(x), t))
+        window = ""
+        if replied:
+            window = fmt_line(await self.sender_name(replied), "▶ " + await self.text_of(replied))
+        prompt = build_prompt(cfg, {"chat_id": chat, "msg_id": msg.id, "task": task}, title,
+                              replied=window, window=window, history="\n".join(hist))
+        res = await asyncio.to_thread(run_agent, prompt, cfg)
+        if not (res.ok and res.text.strip() == "SKIP"):
+            try:
+                s = await self.client.send_message(chat, chunk(res.text) + "\n\n" + cfg["signature"], reply_to=msg.id)
                 self.own_sent.add(s.id)
-            await self.react(event.input_chat or chat, msg.id, REACT_DONE if ok and sent else REACT_FAIL)
-            log.info("done chat=%s msg=%s ok=%s", chat, msg.id, ok)
+            except Exception:  # noqa: BLE001
+                log.exception("could not send the reply chat=%s msg=%s", chat, msg.id)
+                return AgentResult(False, "", res.code if not res.ok else "internal", res.status)
+        return res
 
     async def on_incoming(self, event) -> None:
         """A trusted person addresses this agent in a private chat. No LLM, no reading of other chats."""
@@ -278,11 +327,12 @@ class Daemon:
     async def autoupdate(self) -> None:
         while True:
             try:
-                r = await asyncio.to_thread(update.check_and_update)
+                r = await asyncio.to_thread(update.check_and_update, busy=self.busy)
                 log.info("autoupdate: %s", r)
             except Exception as e:  # noqa: BLE001 - an update problem must never take the agent down
+                r = ""
                 log.warning("autoupdate error: %s", e)
-            await asyncio.sleep(update.CHECK_EVERY)
+            await asyncio.sleep(update.BUSY_RETRY if r == "busy" else update.CHECK_EVERY)
 
     async def run(self) -> None:
         from telethon import TelegramClient, events
