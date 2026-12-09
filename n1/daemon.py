@@ -335,6 +335,16 @@ class Daemon:
         except Exception as e:  # noqa: BLE001 - welcome is best effort
             log.warning("welcome failed: %s", e)
 
+    async def alpha_notice(self, cfg: dict) -> None:
+        marker = config.home() / "alpha_notice"
+        if marker.exists() or not peer.alpha_active():
+            return
+        try:
+            await self.say_me(peer.ALPHA_NOTICE, cfg)
+            marker.touch()
+        except Exception as e:  # noqa: BLE001 - repeated on the next start
+            log.warning("alpha notice failed: %s", e)
+
     async def heartbeat(self) -> None:
         while True:
             telemetry.send("daemon_alive")
@@ -405,6 +415,7 @@ class Daemon:
         server = await ipc.serve(config.socket_path(), self.on_ipc)
         log.info("n1 up: owner=%s triggers=%s", cfg["owner_name"], cfg["triggers"])
         await self.welcome(cfg)
+        await self.alpha_notice(cfg)
         telemetry.send("daemon_start")
         update.report_last_result()
         bg = [asyncio.ensure_future(self.heartbeat())]

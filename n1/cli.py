@@ -60,6 +60,9 @@ def cmd_allow(a) -> None:
 def cmd_trust(a) -> None:
     if a.who is None:
         print("trust:", config.load_config()["trust"] or "никому (агент гостям не отвечает)")
+        if peer.alpha_active():
+            print("Альфа: до 1 января 2027 открыт доступ техпомощи разработчику N1 (здоровье и версия). "
+                  "Отключить: n1 trust \"Имя\" 0")
         return
     uid = int(a.who) if a.who.isdigit() else None
     if uid is None:
