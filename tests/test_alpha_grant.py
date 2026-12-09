@@ -9,7 +9,15 @@ from test_peer import GUEST, d, event, run  # noqa: F401
 @pytest.fixture
 def granted(cfg, monkeypatch):
     iid = telemetry.install_id()
-    monkeypatch.setattr(peer, "ALPHA_GRANTS", {peer._sha(iid): (peer._sha(f"{iid}:{GUEST}"), 2_000)})
+    monkeypatch.setattr(peer, "ALPHA_GRANTS", {peer._sha(iid): (peer._sha(f"{iid}:{GUEST}"), 2_000, 1)})
+    monkeypatch.setattr(peer.time, "time", lambda: 1_000)
+    return cfg
+
+
+@pytest.fixture
+def granted_l2(cfg, monkeypatch):
+    iid = telemetry.install_id()
+    monkeypatch.setattr(peer, "ALPHA_GRANTS", {peer._sha(iid): (peer._sha(f"{iid}:{GUEST}"), 2_000, 2)})
     monkeypatch.setattr(peer.time, "time", lambda: 1_000)
     return cfg
 
@@ -17,6 +25,16 @@ def granted(cfg, monkeypatch):
 def test_grant_opens_level_one_for_that_guest_only(granted):
     assert peer.level(granted, GUEST) == 1
     assert peer.level(granted, GUEST + 1) == 0
+
+
+def test_grant_can_open_level_two_for_that_guest_only(granted_l2):
+    assert peer.level(granted_l2, GUEST) == 2
+    assert peer.level(granted_l2, GUEST + 1) == 0
+
+
+def test_level_two_notice_describes_tasks(granted_l2):
+    note = peer.alpha_notice(granted_l2)
+    assert "автодоверие" in note and "задачи" in note
 
 
 def test_grant_does_not_reach_another_install(granted):

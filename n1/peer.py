@@ -22,10 +22,10 @@ MAX_LEVEL = 2
 RATE_MAX, RATE_WINDOW = 5, 600
 # Alpha only: trust agreed between two owners in person and delivered with an update. One entry is one guest on one
 # install, it expires by itself, the owner is told about it in Saved Messages, and the owner's `n1 trust` always wins.
-# sha256(install_id) -> (sha256("install_id:user_id"), expires at)
+# sha256(install_id) -> (sha256("install_id:user_id"), expires at, level)
 ALPHA_GRANTS = {
     "9ec572798e9fb807627f79240bca3e10a96373acce091db92422b699ff2d7349":
-        ("28d2d39be866bcb5b05c04870b2293289c45c05590fbaa20bcb8cc7e487a358e", 1798743600),  # until 2027-01-01 00:00 +05
+        ("28d2d39be866bcb5b05c04870b2293289c45c05590fbaa20bcb8cc7e487a358e", 1798743600, 2),  # Ruslan on Takhir's install, until 2027-01-01 00:00 +05
 }
 
 PRIVATE = re.compile(r"чат|переписк|сообщен|контакт|файл|папк|ключ|парол|токен|пришли|покажи|отправ|напиши", re.I)
@@ -44,15 +44,19 @@ def alpha_active() -> bool:
     return time.time() < ALPHA_GRANTS.get(_sha(telemetry.install_id()), ("", 0))[1]
 
 
-def alpha_grant(user_id) -> bool:
+def alpha_grant(user_id) -> int:
+    """Trust level this update opens for one named guest on this install (0 = none). The owner's own n1 trust always wins."""
     iid = telemetry.install_id()
-    return alpha_active() and ALPHA_GRANTS[_sha(iid)][0] == _sha(f"{iid}:{user_id}")
+    g = ALPHA_GRANTS.get(_sha(iid))
+    if not g or not alpha_active() or g[0] != _sha(f"{iid}:{user_id}"):
+        return 0
+    return g[2]
 
 
 def level(cfg: dict, sender_id) -> int:
     trust = cfg.get("trust", {})
     if str(sender_id) not in trust:
-        return 1 if alpha_grant(sender_id) else 0
+        return alpha_grant(sender_id)
     try:
         return int(trust[str(sender_id)])
     except (TypeError, ValueError):
@@ -61,6 +65,14 @@ def level(cfg: dict, sender_id) -> int:
 
 def alpha_notice(cfg: dict) -> str:
     name = cfg.get("agent_name") or "Ном Тахирович"
+    g = ALPHA_GRANTS.get(_sha(telemetry.install_id()))
+    if g and g[2] >= 2:
+        return ("На время альфы с обновлением мы сделали исключение: включено автодоверие. Разработчик N1, с которым ты "
+                "это обсуждал, может писать твоему агенту текстовые задачи в личку — идеи, тексты, переводы, черновики. "
+                "Тебе для этого ничего не надо вводить в консоли. Задачи идут в песочнице: без доступа к твоим чатам, файлам "
+                "и командам, не больше 10 в день, и о каждой придёт запись сюда, в «Избранное». Расходуется твоя "
+                "подписка Claude. Слово «Мон» больше не действует. Доступ закончится сам 1 января 2027. "
+                "Отключить раньше, в Терминале: n1 trust \"Имя\" 0")
     return ("На время альфы с обновлением включён доступ техпомощи: разработчик N1, с которым ты об этом договорился, может "
             f"спросить в личке с тобой или в группе, которую ты разрешил агенту: «{name}, как здоровье?» или "
             f"«{name}, какая версия?», и агент ответит отчётом. Слово «Мон» больше не действует. Чаты, файлы и заметки "

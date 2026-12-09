@@ -373,7 +373,7 @@ class Daemon:
             log.warning("welcome failed: %s", e)
 
     async def alpha_notice(self, cfg: dict) -> None:
-        marker = config.home() / "alpha_notice_2"
+        marker = config.home() / "alpha_notice_3"
         if marker.exists() or not peer.alpha_active():
             return
         try:
