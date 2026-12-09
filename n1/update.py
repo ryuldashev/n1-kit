@@ -17,6 +17,7 @@ from . import config, telemetry
 REPO = "ryuldashev/n1-kit"
 TAG = "stable"
 CHECK_EVERY = 20 * 60
+BUSY_RETRY = 60
 
 
 def disabled() -> bool:
@@ -90,8 +91,9 @@ def schedule_apply(src: Path, sha: str) -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def check_and_update(fetch=fetch_sha, build_fn=build, smoke_fn=smoke, apply_fn=schedule_apply, current=current_sha) -> str:
-    """'disabled' | 'no-release' | 'same' | 'failed' | 'scheduled'"""
+def check_and_update(fetch=fetch_sha, build_fn=build, smoke_fn=smoke, apply_fn=schedule_apply, current=current_sha,
+                     busy=lambda: False) -> str:
+    """'disabled' | 'no-release' | 'same' | 'busy' | 'failed' | 'scheduled'. Never applies while tasks run or wait."""
     if disabled():
         return "disabled"
     sha = fetch()
@@ -99,6 +101,8 @@ def check_and_update(fetch=fetch_sha, build_fn=build, smoke_fn=smoke, apply_fn=s
         return "no-release"
     if sha == current():
         return "same"
+    if busy():
+        return "busy"
     telemetry.send("update_check", "update", sha[:8])
     try:
         src, new = build_fn(sha)
@@ -111,6 +115,8 @@ def check_and_update(fetch=fetch_sha, build_fn=build, smoke_fn=smoke, apply_fn=s
         shutil.rmtree(new, ignore_errors=True)
         telemetry.send("step_fail", "update_smoke", tail)
         return "failed"
+    if busy():  # a task arrived while building
+        return "busy"
     apply_fn(src, sha)
     return "scheduled"
 

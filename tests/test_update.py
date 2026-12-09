@@ -84,3 +84,23 @@ def test_apply_rolls_back_on_failed_smoke(tmp_path):
     assert not (home / "release.json").exists() and started  # and started again
     assert json.loads((home / "update-result.json").read_text())["ok"] is False
     assert (home / "n1.session").read_text() == "S"
+
+
+def test_busy_skips_before_build_and_before_apply(monkeypatch, tmp_path):
+    monkeypatch.setenv("N1_HOME", str(tmp_path))
+    monkeypatch.setenv("N1_NO_TELEMETRY", "1")
+    built = []
+    r = update.check_and_update(fetch=lambda: "def", build_fn=lambda s: built.append(s), busy=lambda: True)
+    assert r == "busy" and not built
+
+    new = tmp_path / "venv.new"
+    new.mkdir()
+    state = {"busy": False}
+
+    def build(s):
+        state["busy"] = True  # a task arrives while the update is being built
+        return tmp_path / "src", new
+    applied = []
+    r = update.check_and_update(fetch=lambda: "def", build_fn=build, smoke_fn=lambda v: (True, ""),
+                                apply_fn=lambda *a: applied.append(a), busy=lambda: state["busy"])
+    assert r == "busy" and not applied
