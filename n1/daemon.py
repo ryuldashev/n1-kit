@@ -242,7 +242,7 @@ class Daemon:
         text = await asyncio.to_thread(peer.answer, kind) if kind else peer.REFUSAL
         who = await self.sender_name(msg)
         for chat, body in ((event.chat_id, text),
-                           ("me", f"{who} ({event.sender_id}) спросил твоего агента: "
+                           ("me", f"Журнал. Твоего агента спросил гость {who} ({event.sender_id}): "
                                   f"{'ответил (' + kind + ')' if kind else 'отказал, такое гостям нельзя'}.")):
             s = await self.client.send_message(chat, chunk(body) + "\n\n" + cfg["signature"])
             self.own_sent.add(s.id)
