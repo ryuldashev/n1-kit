@@ -215,7 +215,7 @@ def run_agent(prompt: str, cfg: dict) -> AgentResult:
             r = _run(cfg, prompt, "acceptEdits")
             res = interpret(r.returncode, r.stdout, r.stderr)
     except subprocess.TimeoutExpired:
-        return AgentResult(False, f"Не успел за {cfg['timeout_sec'] // 60} мин — задача слишком длинная для чата.\n{HINT}", "timeout")
+        return AgentResult(False, f"Не успел за {max(1, cfg['timeout_sec'] // 60)} мин — задача слишком длинная для чата.\n{HINT}", "timeout")
     except (OSError, RuntimeError) as e:
         log.error("agent not started: %s", e)
         code = "not_found" if isinstance(e, FileNotFoundError) else classify(str(e))
