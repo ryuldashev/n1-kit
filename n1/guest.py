@@ -26,7 +26,9 @@ DAILY_MAX = 10
 TASK_LIMIT = 4000
 TIMEOUT = 300
 KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "TMPDIR",
-            "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+            "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+            # Claude Code looks for Git Bash through these when it starts on Windows
+            "SYSTEMDRIVE", "PROGRAMFILES", "PROGRAMDATA", "CLAUDE_CODE_GIT_BASH_PATH")
 VERDICTS = {"DO": "do", "PART": "part", "REFUSE": "refuse"}
 
 PROMPT = (
