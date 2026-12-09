@@ -40,7 +40,7 @@ DEFAULTS = {
     "triggers": ["ном", "nom", "n1", "н1"],
     "allow_chats": [],           # chat ids where the agent may answer; Saved Messages is always allowed
     "saved_mode": "all",         # all = any text/voice in Saved Messages is a task; trigger = only with trigger word
-    "signature": "",             # default: "— ассистент <owner_name>"
+    "signature": "",             # default: "— ассистент <agent_name or owner_name>"
     "model": "sonnet",
     "provider": "anthropic",     # anthropic | deepseek (via ANTHROPIC_BASE_URL, like ds-claude)
     "deepseek_model": "deepseek-flash[1m]",
@@ -52,7 +52,8 @@ DEFAULTS = {
     "context_messages": 15,
     "max_parallel": 2,
     "trust": {},                 # {"<telegram user id>": 1}: who may ask this agent for a health report ("Мон, ...")
-    "agent_name": "",            # optional own name guests may use instead of "Мон"
+    "agent_name": "",            # full name, e.g. "Ном Тахирович"; in groups the agent answers guests only to it
+    "updates": {"kit": "auto", "skills": "auto"},  # auto | ask | off, see policy.py
     "transcribe_cmd": "",        # optional fallback for voice, e.g. "whisper-cli {file}" -> prints text
 }
 
@@ -63,7 +64,7 @@ def load_config(path: Path | None = None) -> dict:
     if p.exists():
         cfg.update(json.loads(p.read_text(encoding="utf-8")))
     if not cfg.get("signature"):
-        cfg["signature"] = f"— ассистент {cfg['owner_name']}".strip()
+        cfg["signature"] = f"— ассистент {cfg['agent_name'] or cfg['owner_name']}".strip()
     return cfg
 
 

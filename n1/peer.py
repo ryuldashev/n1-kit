@@ -1,4 +1,5 @@
-"""Guest requests: another person addresses this agent ("Мон, ...") in a private chat with the owner.
+"""Guest requests: another person addresses this agent: "Мон, ..." in a private chat with the owner, or by its
+full name ("Ном Тахирович, ...") in a group the owner allowed.
 
 Level 1 only: a closed list of answers built without the LLM agent, so a guest can never reach the
 owner's files, chats or `n1 send`. The level comes from the owner's config, never from the message.
@@ -18,7 +19,6 @@ AGENT_SIGNATURE = "— ассистент"  # any agent's reply carries it: two 
 MAX_LEVEL = 1
 RATE_MAX, RATE_WINDOW = 5, 600
 
-REFUSAL = "Для гостей я пока умею только два вопроса: «Мон, как здоровье?» и «Мон, какая версия?»."
 PRIVATE = re.compile(r"чат|переписк|сообщен|контакт|файл|папк|ключ|парол|токен|пришли|покажи|отправ|напиши", re.I)
 HEALTH = re.compile(r"здоров|как дела|как ты|жив|статус|health|status|doctor", re.I)
 VERSION = re.compile(r"верси|version|обнов", re.I)
@@ -31,11 +31,16 @@ def level(cfg: dict, sender_id) -> int:
         return 0
 
 
-def parse(text: str | None, cfg: dict) -> str | None:
-    if not text or AGENT_SIGNATURE in text:
+def parse(text: str | None, cfg: dict, group: bool = False) -> str | None:
+    """In a group several agents hear the same message, so only the full name counts there."""
+    if not text or AGENT_SIGNATURE in text or (group and not cfg.get("agent_name")):
         return None
-    words = WORDS + ([cfg["agent_name"]] if cfg.get("agent_name") else [])
-    return parse_task(text, {**cfg, "triggers": words})
+    return parse_task(text, {**cfg, "triggers": [cfg["agent_name"]] if group else WORDS})
+
+
+def refusal(cfg: dict) -> str:
+    name = cfg.get("agent_name") or "Мон"
+    return f"Для гостей я пока умею только два вопроса: «{name}, как здоровье?» и «{name}, какая версия?»."
 
 
 def classify(task: str) -> str | None:

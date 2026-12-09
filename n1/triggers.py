@@ -5,10 +5,13 @@ import re
 
 ADDRESS = r"(?:(?:эй|hey)[\s,!]+)?"
 SEP = r"[\s,:!.—-]*"
+# "Ном Тахирович, ..." addresses Takhir's agent, not mine: a short trigger followed by a patronymic is not a match.
+NOT_OTHERS = r"(?!\s+\w+(?:ович|евич|овна|евна|ovich|evich|ovna|evna)\b)"
 
 
 def _words(cfg: dict) -> str:
-    return "|".join(re.escape(w) for w in cfg["triggers"])
+    own = [re.escape(cfg["agent_name"])] if cfg.get("agent_name") else []
+    return "|".join(own + [rf"{re.escape(w)}\b{NOT_OTHERS}" for w in cfg["triggers"]])
 
 
 def has_signature(text: str | None, cfg: dict) -> bool:

@@ -20,7 +20,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import __version__, config, telemetry
+from . import __version__, config, policy, telemetry
 
 BASE = os.environ.get("N1_SKILLS_URL", "https://n1.marshub.uz/skills")
 MANAGED = ".n1-managed"
@@ -67,6 +67,8 @@ def _safe_names(z: zipfile.ZipFile) -> bool:
 
 def sync(workspace: Path, manifest=fetch_manifest, archive=fetch_archive) -> str:
     try:
+        if policy.mode("skills") == "off":
+            return "off"
         m = manifest()
         if m is None:
             return "not-allowed"
@@ -76,6 +78,9 @@ def sync(workspace: Path, manifest=fetch_manifest, archive=fetch_archive) -> str
         old = set(managed_file.read_text(encoding="utf-8").split()) if managed_file.exists() else set()
         if sha == state().get("sha256") and all((root / n).is_dir() for n in old):
             return "same"
+        allowed = policy.gate("skills", sha)
+        if allowed != "go":
+            return allowed
         blob = archive()
         if hashlib.sha256(blob).hexdigest() != sha:
             return "bad-sha"

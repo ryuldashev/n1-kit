@@ -5,10 +5,11 @@ import argparse
 import asyncio
 import getpass
 import json
+import re
 import sys
 from pathlib import Path
 
-from . import config, ipc, telemetry
+from . import config, ipc, peer, policy, telemetry
 
 
 def _call(req: dict, timeout: float = 120) -> dict:
@@ -57,7 +58,6 @@ def cmd_allow(a) -> None:
 
 
 def cmd_trust(a) -> None:
-    from . import peer
     if a.who is None:
         print("trust:", config.load_config()["trust"] or "никому (агент гостям не отвечает)")
         return
@@ -77,6 +77,51 @@ def cmd_trust(a) -> None:
     if a.level:
         print("Теперь этот человек может написать тебе в личку: «Мон, как здоровье?» — агент ответит отчётом. "
               "Чаты, файлы и заметки гостю недоступны. Отключить: n1 trust <кто> 0")
+
+
+def check_name(name: str) -> str:
+    """A full name is one to three plain words: it is matched in other people's messages and shown in the signature."""
+    name = " ".join(name.split(" ")).strip()
+    if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,2}", name) or len(name) > 40:
+        raise ValueError("имя — одно-три слова без знаков препинания, например: Ном Тахирович")
+    return name
+
+
+def set_name(raw: dict, name: str) -> None:
+    raw["agent_name"] = check_name(name)
+    if raw.get("signature", "").startswith(peer.AGENT_SIGNATURE):  # the stock one is rebuilt from the new name
+        del raw["signature"]
+
+
+def cmd_name(a) -> None:
+    if a.name is None:
+        print(config.load_config()["agent_name"] or "полное имя не задано; задать: n1 name \"Ном Тахирович\"")
+        return
+    p = config.config_path()
+    raw = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    try:
+        set_name(raw, a.name)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    config.save_config(raw)
+    print(f"Имя: {raw['agent_name']}. В группах из `n1 allow` он отвечает доверенным людям (n1 trust), "
+          "когда его зовут этим полным именем.")
+
+
+def cmd_updates(a) -> None:
+    if a.what in ("да", "нет", "yes", "no"):
+        yes = a.what in ("да", "yes")
+        print(policy.answer_text(yes, policy.answer(yes)))
+        return
+    if a.what:
+        try:
+            policy.set_mode(a.what, a.mode)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            sys.exit(1)
+    for layer, title in policy.LAYERS.items():
+        print(f"{layer:7} {policy.mode(layer):5} {title}: {policy.MODES[policy.mode(layer)]}")
 
 
 def cmd_doctor(a) -> None:
@@ -168,6 +213,14 @@ def cmd_init(_a) -> None:
     config.save_secrets(sec)
     raw = json.loads(config.config_path().read_text(encoding="utf-8")) if config.config_path().exists() else {}
     raw["owner_name"] = ask("Как тебя зовут (имя для подписи)", raw.get("owner_name", ""))
+    while True:
+        name = ask("Полное имя агента: имя и отчество от тебя, например Ном Тахирович (можно пусто)", raw.get("agent_name", ""))
+        try:
+            if name:
+                set_name(raw, name)
+            break
+        except ValueError as e:
+            print(e)
     raw["workspace"] = ask("Рабочая папка агента", raw.get("workspace", config.DEFAULTS["workspace"]))
     vaults = ask("Папки Obsidian через запятую (можно пусто)", ",".join(raw.get("vaults", [])))
     raw["vaults"] = [v.strip() for v in vaults.split(",") if v.strip()]
@@ -224,6 +277,12 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("trust", help="кому можно спрашивать твоего агента о здоровье (0 = никому, 1 = техпомощь)")
     s.add_argument("who", nargs="?"), s.add_argument("level", nargs="?", type=int, default=1)
     s.set_defaults(f=cmd_trust)
+    s = sub.add_parser("name", help="полное имя агента, например «Ном Тахирович»")
+    s.add_argument("name", nargs="?")
+    s.set_defaults(f=cmd_name)
+    s = sub.add_parser("updates", help="какие обновления принимать: n1 updates kit|skills auto|ask|off; ответить: n1 updates да|нет")
+    s.add_argument("what", nargs="?"), s.add_argument("mode", nargs="?")
+    s.set_defaults(f=cmd_updates)
     s = sub.add_parser("doctor", help="проверка здоровья")
     s.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(f=cmd_doctor)

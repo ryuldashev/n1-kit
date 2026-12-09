@@ -12,7 +12,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import config, telemetry
+from . import config, policy, telemetry
 
 REPO = "ryuldashev/n1-kit"
 TAG = "stable"
@@ -63,12 +63,12 @@ def _vpy(venv: Path) -> str:
 
 
 def build(sha: str) -> tuple[Path, Path]:
-    """Download the tag and install it into venv.new. Returns (src_dir, venv_new). Raises on failure."""
+    """Download exactly this version and install it into venv.new. Returns (src_dir, venv_new). Raises on failure."""
     home = config.home()
     rel = home / "releases" / sha[:12]
     shutil.rmtree(rel, ignore_errors=True)
     rel.mkdir(parents=True)
-    with urllib.request.urlopen(f"https://github.com/{REPO}/archive/refs/tags/{TAG}.zip", timeout=60) as r:
+    with urllib.request.urlopen(f"https://github.com/{REPO}/archive/{sha}.zip", timeout=60) as r:
         zipfile.ZipFile(io.BytesIO(r.read())).extractall(rel)
     src = next(p for p in rel.iterdir() if p.is_dir())
     new = home / "venv.new"
@@ -93,7 +93,8 @@ def schedule_apply(src: Path, sha: str) -> None:
 
 def check_and_update(fetch=fetch_sha, build_fn=build, smoke_fn=smoke, apply_fn=schedule_apply, current=current_sha,
                      busy=lambda: False) -> str:
-    """'disabled' | 'no-release' | 'same' | 'busy' | 'failed' | 'scheduled'. Never applies while tasks run or wait."""
+    """'disabled' | 'no-release' | 'same' | 'off' | 'waiting' | 'declined' | 'busy' | 'failed' | 'scheduled'.
+    Never applies while tasks run or wait, nor against the owner's update policy."""
     if disabled():
         return "disabled"
     sha = fetch()
@@ -101,6 +102,9 @@ def check_and_update(fetch=fetch_sha, build_fn=build, smoke_fn=smoke, apply_fn=s
         return "no-release"
     if sha == current():
         return "same"
+    allowed = policy.gate("kit", sha)
+    if allowed != "go":
+        return allowed
     if busy():
         return "busy"
     telemetry.send("update_check", "update", sha[:8])

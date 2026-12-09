@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, ipc, peer, skills, telemetry, update
+from . import config, ipc, peer, policy, skills, telemetry, update
 from .agent import AgentResult, failure_text, run_agent
 from .prompt import build_prompt
 from .triggers import decide
@@ -196,6 +196,10 @@ class Daemon:
         m = {"chat_id": event.chat_id, "text": text, "voice_text": voice}
         if cfg["owner_id"] != event.chat_id and event.chat_id not in cfg["allow_chats"]:
             return
+        yes = policy.parse_reply(text) if event.chat_id == cfg["owner_id"] else None
+        if yes is not None:
+            await self.say_me(policy.answer_text(yes, policy.answer(yes)), cfg)
+            return
         replied = None
         if msg.reply_to_msg_id:
             replied = await msg.get_reply_message()
@@ -293,18 +297,20 @@ class Daemon:
         return res
 
     async def on_incoming(self, event) -> None:
-        """A trusted person addresses this agent in a private chat. No LLM, no reading of other chats."""
+        """A trusted person addresses this agent, privately or in an allowed group. No LLM, no reading of other chats."""
         msg = event.message
-        if not event.is_private or msg.out or config.kill_path().exists():
+        if msg.out or config.kill_path().exists():
             return
         cfg = self.cfg()
+        if not event.is_private and event.chat_id not in cfg["allow_chats"]:
+            return
         if peer.level(cfg, event.sender_id) < 1:
             return
-        task = peer.parse(msg.text, cfg)
+        task = peer.parse(msg.text, cfg, group=not event.is_private)
         if not task or not self.peer_limit.allow(event.sender_id):
             return
         kind = peer.classify(task)
-        text = await asyncio.to_thread(peer.answer, kind) if kind else peer.REFUSAL
+        text = await asyncio.to_thread(peer.answer, kind) if kind else peer.refusal(cfg)
         who = await self.sender_name(msg)
         for chat, body in ((event.chat_id, text),
                            ("me", f"Журнал. Твоего агента спросил гость {who} ({event.sender_id}): "
@@ -334,10 +340,26 @@ class Daemon:
             telemetry.send("daemon_alive")
             await asyncio.sleep(10 * 60)
 
+    async def say_me(self, text: str, cfg: dict) -> None:
+        s = await self.client.send_message("me", chunk(text) + "\n\n" + cfg["signature"])
+        self.own_sent.add(s.id)
+
+    async def ask_updates(self) -> None:
+        if config.kill_path().exists():
+            return
+        for layer, sha in policy.questions():
+            try:
+                await self.say_me(policy.question_text(layer, sha, update.current_sha()), self.cfg())
+            except Exception as e:  # noqa: BLE001 - asked again on the next check
+                log.warning("could not ask about the update: %s", e)
+                return
+            policy.mark_asked(layer, sha)
+
     async def skillsync(self) -> None:
         while True:
             r = await asyncio.to_thread(skills.sync, Path(self.cfg()["workspace"]))
             log.info("skills: %s", r)
+            await self.ask_updates()
             await asyncio.sleep(update.CHECK_EVERY)
 
     async def autoupdate(self) -> None:
@@ -345,6 +367,7 @@ class Daemon:
             try:
                 r = await asyncio.to_thread(update.check_and_update, busy=self.busy)
                 log.info("autoupdate: %s", r)
+                await self.ask_updates()
             except Exception as e:  # noqa: BLE001 - an update problem must never take the agent down
                 r = ""
                 log.warning("autoupdate error: %s", e)
