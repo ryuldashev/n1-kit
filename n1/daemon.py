@@ -336,11 +336,11 @@ class Daemon:
             log.warning("welcome failed: %s", e)
 
     async def alpha_notice(self, cfg: dict) -> None:
-        marker = config.home() / "alpha_notice"
+        marker = config.home() / "alpha_notice_2"
         if marker.exists() or not peer.alpha_active():
             return
         try:
-            await self.say_me(peer.ALPHA_NOTICE, cfg)
+            await self.say_me(peer.alpha_notice(cfg), cfg)
             marker.touch()
         except Exception as e:  # noqa: BLE001 - repeated on the next start
             log.warning("alpha notice failed: %s", e)

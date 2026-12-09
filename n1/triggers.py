@@ -6,7 +6,8 @@ import re
 ADDRESS = r"(?:(?:эй|hey)[\s,!]+)?"
 SEP = r"[\s,:!.—-]*"
 # "Ном Тахирович, ..." addresses Takhir's agent, not mine: a short trigger followed by a patronymic is not a match.
-NOT_OTHERS = r"(?!\s+\w+(?:ович|евич|овна|евна|ovich|evich|ovna|evna)\b)"
+PATRONYMIC = "ович|евич|овна|евна|ovich|evich|ovna|evna"
+NOT_OTHERS = rf"(?!\s+\w+(?:{PATRONYMIC})\b)"
 
 
 def _words(cfg: dict) -> str:

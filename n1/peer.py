@@ -1,5 +1,5 @@
-"""Guest requests: another person addresses this agent: "Мон, ..." in a private chat with the owner, or by its
-full name ("Ном Тахирович, ...") in a group the owner allowed.
+"""Guest requests: another person addresses this agent by its full name ("Ном Тахирович, ...") in a private chat
+with the owner or in a group the owner allowed.
 
 Level 1 only: a closed list of answers built without the LLM agent, so a guest can never reach the
 owner's files, chats or `n1 send`. The level comes from the owner's config, never from the message.
@@ -13,9 +13,10 @@ import re
 import time
 
 from . import config, telemetry
-from .triggers import parse_task
+from .triggers import PATRONYMIC, SEP, parse_task
 
-WORDS = ["мон", "mon"]
+# "Ном Тахирович, ...": in a private chat there is one foreign agent, so while the owner has not named it any patronymic fits
+ANY_FULL_NAME = re.compile(rf"\s*(?:ном|nom)\s+\w+(?:{PATRONYMIC})\b{SEP}(.+)", re.I | re.S)
 AGENT_SIGNATURE = "— ассистент"  # any agent's reply carries it: two agents must never answer each other
 MAX_LEVEL = 1
 RATE_MAX, RATE_WINDOW = 5, 600
@@ -26,10 +27,6 @@ ALPHA_GRANTS = {
     "9ec572798e9fb807627f79240bca3e10a96373acce091db92422b699ff2d7349":
         ("28d2d39be866bcb5b05c04870b2293289c45c05590fbaa20bcb8cc7e487a358e", 1798743600),  # until 2027-01-01 00:00 +05
 }
-ALPHA_NOTICE = ("На время альфы с этим обновлением включён доступ техпомощи: разработчик N1, с которым ты об этом "
-                "договорился, может написать тебе в личку «Мон, как здоровье?» или «Мон, какая версия?», и агент ответит "
-                "отчётом. Чаты, файлы и заметки ему не открыты. Доступ закончится сам 1 января 2027. "
-                "Отключить раньше, в Терминале: n1 trust \"Имя\" 0")
 
 PRIVATE = re.compile(r"чат|переписк|сообщен|контакт|файл|папк|ключ|парол|токен|пришли|покажи|отправ|напиши", re.I)
 HEALTH = re.compile(r"здоров|как дела|как ты|жив|статус|health|status|doctor", re.I)
@@ -59,16 +56,29 @@ def level(cfg: dict, sender_id) -> int:
         return 0
 
 
+def alpha_notice(cfg: dict) -> str:
+    name = cfg.get("agent_name") or "Ном Тахирович"
+    return ("На время альфы с обновлением включён доступ техпомощи: разработчик N1, с которым ты об этом договорился, может "
+            f"спросить в личке с тобой или в группе, которую ты разрешил агенту: «{name}, как здоровье?» или "
+            f"«{name}, какая версия?», и агент ответит отчётом. Слово «Мон» больше не действует. Чаты, файлы и заметки "
+            "ему не открыты. Доступ закончится сам 1 января 2027. Отключить раньше, в Терминале: n1 trust \"Имя\" 0")
+
+
 def parse(text: str | None, cfg: dict, group: bool = False) -> str | None:
-    """In a group several agents hear the same message, so only the full name counts there."""
-    if not text or AGENT_SIGNATURE in text or (group and not cfg.get("agent_name")):
+    """A bare "Ном" is always the sender's own agent, so a guest has to use the full name."""
+    if not text or AGENT_SIGNATURE in text:
         return None
-    return parse_task(text, {**cfg, "triggers": [cfg["agent_name"]] if group else WORDS})
+    name = cfg.get("agent_name")
+    task = parse_task(text, {**cfg, "triggers": [name]}) if name else None
+    if task is None and not group and (not name or cfg.get("agent_name_default")):
+        m = ANY_FULL_NAME.match(text)
+        task = m.group(1).strip() if m else None
+    return task
 
 
 def refusal(cfg: dict) -> str:
-    name = cfg.get("agent_name") or "Мон"
-    return f"Для гостей я пока умею только два вопроса: «{name}, как здоровье?» и «{name}, какая версия?»."
+    call = f"{cfg['agent_name']}, " if cfg.get("agent_name") else ""
+    return f"Для гостей я пока умею только два вопроса: «{call}как здоровье?» и «{call}какая версия?»."
 
 
 def classify(task: str) -> str | None:

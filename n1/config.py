@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -51,11 +52,23 @@ DEFAULTS = {
     "timeout_sec": 900,
     "context_messages": 15,
     "max_parallel": 2,
-    "trust": {},                 # {"<telegram user id>": 1}: who may ask this agent for a health report ("Мон, ...")
-    "agent_name": "",            # full name, e.g. "Ном Тахирович"; in groups the agent answers guests only to it
+    "trust": {},                 # {"<telegram user id>": 1}: who may ask this agent for a health report
+    "agent_name": "",            # full name guests call; default: "Ном" + patronymic from owner_name, e.g. "Ном Тахирович"
     "updates": {"kit": "auto", "skills": "auto"},  # auto | ask | off, see policy.py
     "transcribe_cmd": "",        # optional fallback for voice, e.g. "whisper-cli {file}" -> prints text
 }
+
+
+def default_agent_name(owner_name: str) -> str:
+    """"Тахир" -> "Ном Тахирович". Empty when the form is not obvious: the owner names the agent with `n1 name`."""
+    first = (owner_name or "").split(" ")[0].strip()
+    if re.fullmatch(r"[а-яё-]*[бвгджзклмнпрстфхцчшщ]", first, re.I):
+        return f"Ном {first}{'евич' if first[-1].lower() in 'жчшщц' else 'ович'}"
+    if re.fullmatch(r"[а-яё-]+[йь]", first, re.I):
+        return f"Ном {first[:-1]}евич"
+    if re.fullmatch(r"[a-z-]*[b-df-hj-np-tv-xz]", first, re.I):
+        return f"Nom {first}ovich"
+    return ""
 
 
 def load_config(path: Path | None = None) -> dict:
@@ -63,6 +76,8 @@ def load_config(path: Path | None = None) -> dict:
     p = path or config_path()
     if p.exists():
         cfg.update(json.loads(p.read_text(encoding="utf-8")))
+    if not cfg.get("agent_name"):
+        cfg["agent_name"], cfg["agent_name_default"] = default_agent_name(cfg["owner_name"]), True
     if not cfg.get("signature"):
         cfg["signature"] = f"— ассистент {cfg['agent_name'] or cfg['owner_name']}".strip()
     return cfg

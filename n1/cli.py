@@ -108,7 +108,7 @@ def cmd_name(a) -> None:
         print(e, file=sys.stderr)
         sys.exit(1)
     config.save_config(raw)
-    print(f"Имя: {raw['agent_name']}. В группах из `n1 allow` он отвечает доверенным людям (n1 trust), "
+    print(f"Имя: {raw['agent_name']}. В личке и в группах из `n1 allow` он отвечает доверенным людям (n1 trust), "
           "когда его зовут этим полным именем.")
 
 
@@ -217,7 +217,8 @@ def cmd_init(_a) -> None:
     raw = json.loads(config.config_path().read_text(encoding="utf-8")) if config.config_path().exists() else {}
     raw["owner_name"] = ask("Как тебя зовут (имя для подписи)", raw.get("owner_name", ""))
     while True:
-        name = ask("Полное имя агента: имя и отчество от тебя, например Ном Тахирович (можно пусто)", raw.get("agent_name", ""))
+        name = ask("Полное имя агента: имя и отчество от тебя, например Ном Тахирович",
+                   raw.get("agent_name") or config.default_agent_name(raw["owner_name"]))
         try:
             if name:
                 set_name(raw, name)

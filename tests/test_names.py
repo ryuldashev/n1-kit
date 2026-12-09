@@ -82,10 +82,33 @@ def test_group_needs_allowed_chat_trust_and_a_name(d, cfg):  # noqa: F811
     cfg["agent_name"] = "Ном Тахирович"
     assert group(d, "Ном Тахирович, какая версия?", chat=333) == []
     assert group(d, "Ном Тахирович, какая версия?", sender=777) == []
-    cfg["agent_name"] = ""
+    cfg["agent_name"], cfg["agent_name_default"] = "", True
     assert group(d, "Ном Тахирович, какая версия?") == []
 
 
 def test_group_ignores_another_agents_reply(d, cfg):  # noqa: F811
     cfg["agent_name"] = "Ном Тахирович"
     assert group(d, "Ном Тахирович, какая версия?\n\n— ассистент Ном Русланович") == []
+
+
+@pytest.mark.parametrize("owner,name", [
+    ("Тахир", "Ном Тахирович"), ("Руслан Юлдашев", "Ном Русланович"), ("Сергей", "Ном Сергеевич"),
+    ("Игорь", "Ном Игоревич"), ("Takhir", "Nom Takhirovich"), ("Мадина", ""), ("", ""), ("Soultano", "")])
+def test_default_name_comes_from_the_owner(cfg, owner, name):
+    config.save_config({"owner_name": owner})
+    assert config.load_config()["agent_name"] == name
+
+
+def test_default_name_is_not_written_and_the_owner_name_wins(cfg):
+    config.save_config({"owner_name": "Тахир", "agent_name": "Зафар"})
+    assert config.load_config()["agent_name"] == "Зафар"
+
+
+def test_private_call_works_before_the_owner_names_the_agent(cfg):
+    for owner in ("Takhir", "Soultano", "Тахир"):
+        config.save_config({"owner_name": owner})
+        c = config.load_config()
+        assert peer.parse("Ном Тахирович, как здоровье?", c) == "как здоровье?"
+        assert peer.parse("Ном, как здоровье?", c) is None and peer.parse("Мон, как здоровье?", c) is None
+    config.save_config({"owner_name": "Тахир", "agent_name": "Ном Тахирович"})
+    assert peer.parse("Ном Русланович, как здоровье?", config.load_config()) is None
