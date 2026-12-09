@@ -147,3 +147,8 @@ def test_reason_is_first_line_capped(monkeypatch, cfg):
 def test_command_asks_for_json(cfg):
     cmd = agent.build_cmd(cfg, "hi")
     assert cmd[cmd.index("--output-format") + 1] == "json"
+
+
+def test_http_status_wins_over_permission_mode_words():
+    assert agent.classify("auto mode is unavailable", 429) == "limit"
+    assert agent.classify("auto mode is unavailable") == "permission_mode"

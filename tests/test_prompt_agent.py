@@ -33,3 +33,8 @@ def test_agent_cmd_and_env(cfg, tmp_path):
     assert env["ANTHROPIC_AUTH_TOKEN"] == "k" and "ANTHROPIC_API_KEY" not in env
     assert env["CLAUDE_CONFIG_DIR"].startswith(str(tmp_path))
     assert agent.build_cmd(cfg, "hi")[agent.build_cmd(cfg, "hi").index("--model") + 1] == "deepseek-flash[1m]"
+
+
+def test_skip_rule_only_in_chats_with_other_people(cfg):
+    assert "SKIP" in build_prompt(cfg, {**T, "chat_id": 222}, "Алия")
+    assert "SKIP" not in build_prompt(cfg, {**T, "chat_id": cfg["owner_id"]}, "Избранное")

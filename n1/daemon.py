@@ -46,6 +46,15 @@ def acquire_lock(path: Path):
     return f
 
 
+def marked_id(entity, fallback) -> int | str:
+    """Chat id in the same form as event.chat_id."""
+    from telethon import utils
+    try:
+        return utils.get_peer_id(entity)
+    except TypeError:
+        return str(fallback)
+
+
 def chunk(text: str, limit: int = TG_LIMIT) -> str:
     return text[:limit]
 
@@ -62,6 +71,7 @@ class Daemon:
         self.sem: asyncio.Semaphore | None = None
         self.names: dict[int, str] = {}
         self.peer_limit = peer.Limiter()
+        self.agent_sends: dict = {}  # chat id -> messages sent there through `n1 send`
         self.active = 0  # tasks accepted and not yet finished (running or waiting for a slot)
 
     # ---------------------------------------------------------------- helpers
@@ -165,6 +175,8 @@ class Daemon:
                 return {"ok": False, "error": "BLOCKED: публичный канал/группа — агенту туда писать нельзя"}
             sent = await self.client.send_message(peer, req["text"], reply_to=req.get("reply_to"))
             self.own_sent.add(sent.id)
+            key = marked_id(ent, req["chat"])
+            self.agent_sends[key] = self.agent_sends.get(key, 0) + 1
             return {"ok": True, "id": sent.id}
         if cmd == "stop":
             asyncio.get_running_loop().call_later(0.5, lambda: asyncio.ensure_future(self.client.disconnect()))
@@ -266,8 +278,12 @@ class Daemon:
             window = fmt_line(await self.sender_name(replied), "▶ " + await self.text_of(replied))
         prompt = build_prompt(cfg, {"chat_id": chat, "msg_id": msg.id, "task": task}, title,
                               replied=window, window=window, history="\n".join(hist))
+        sent_before = self.agent_sends.get(chat, 0)
         res = await asyncio.to_thread(run_agent, prompt, cfg)
-        if not (res.ok and res.text.strip() == "SKIP"):
+        skip = res.ok and res.text.strip() == "SKIP"
+        if skip and self.agent_sends.get(chat, 0) == sent_before:  # claims it wrote here, but nothing was sent
+            res, skip = AgentResult(False, failure_text("empty"), "empty"), False
+        if not skip:
             try:
                 s = await self.client.send_message(chat, chunk(res.text) + "\n\n" + cfg["signature"], reply_to=msg.id)
                 self.own_sent.add(s.id)

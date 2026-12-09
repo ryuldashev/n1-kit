@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from telethon.tl.types import User
 
 from n1 import agent
 from n1.daemon import Daemon
@@ -106,9 +107,32 @@ def test_send_fails_every_time_does_not_crash(d, cfg):
     assert [e[0] for e in terminal(d)] == ["task_fail"] and d.client.reactions[-1] == "🤷"
 
 
-def test_skip_sends_nothing(d, cfg):
-    go(d, cfg, lambda p, c: agent.AgentResult(True, "SKIP"))
-    assert d.client.sent == [] and [e[0] for e in terminal(d)] == ["task_ok"]
+def agent_writes_to(d, chat_id):
+    """Fake agent that sends one message through the real `n1 send` handler, then answers SKIP."""
+    async def resolve(chat):
+        return chat
+
+    async def get_entity(peer):
+        return User(id=peer)
+    d.mp.setattr(d, "resolve", resolve)
+    d.client.get_entity = get_entity
+
+    def run(p, c):
+        assert asyncio.run(d.on_ipc({"cmd": "send", "chat": chat_id, "text": "hi"}))["ok"]
+        return agent.AgentResult(True, "SKIP")
+    return run
+
+
+def test_skip_after_writing_here_sends_no_report(d, cfg):
+    go(d, cfg, agent_writes_to(d, 222))
+    assert d.client.sent == ["hi"] and [e[0] for e in terminal(d)] == ["task_ok"]
+
+
+@pytest.mark.parametrize("wrote_elsewhere", [False, True])
+def test_skip_without_writing_here_is_a_visible_failure(d, cfg, wrote_elsewhere):
+    go(d, cfg, agent_writes_to(d, 333) if wrote_elsewhere else lambda p, c: agent.AgentResult(True, "SKIP"))
+    assert [e[:2] for e in terminal(d)] == [("task_fail", "empty")]
+    assert agent.failure_text("empty") in d.client.sent[-1] and "SKIP" not in d.client.sent[-1]
 
 
 def test_cancel_emits_terminal_and_reraises(d, cfg):

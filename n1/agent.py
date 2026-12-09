@@ -109,8 +109,6 @@ def classify(text: str, status=None) -> str:
     st = _status(status)
     if "safeguards" in low or "legal/aup" in low:
         return "safeguards"
-    if "permission-mode" in low or "permission mode" in low or "auto mode" in low:
-        return "permission_mode"
     if st == 429:
         return "limit"
     if st == 529:
@@ -121,6 +119,8 @@ def classify(text: str, status=None) -> str:
         return "auth"
     if st == 403:
         return "region_blocked" if any(k in low for k in ("blocked before", "isn't allowed", "region")) else "auth"
+    if "permission-mode" in low or "permission mode" in low or "auto mode" in low:
+        return "permission_mode"
     if any(k in low for k in ("usage limit", "rate limit", "hour limit", "usage credits", "429")):
         return "limit"
     if "overloaded" in low or "529" in low:
@@ -221,6 +221,6 @@ def run_agent(prompt: str, cfg: dict) -> AgentResult:
         code = "not_found" if isinstance(e, FileNotFoundError) else classify(str(e))
         return AgentResult(False, failure_text(code, str(e) if code != "not_found" else ""), code)
     if not res.ok:
-        log.error("agent failed code=%s status=%s rc=%s stdout=%s stderr=%s", res.code, res.status, r.returncode,
-                  (r.stdout or "")[-800:], (r.stderr or "")[-800:])
+        log.error("agent failed code=%s status=%s rc=%s shown=%s stderr=%s", res.code, res.status, r.returncode,
+                  res.text[:500], (r.stderr or "")[-800:])
     return res
