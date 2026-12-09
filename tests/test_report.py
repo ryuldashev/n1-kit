@@ -12,9 +12,9 @@ def test_build_has_doctor_and_log(tmp_path, monkeypatch):
     assert out.startswith("N1:") and "демон отвечает" in out and "лога нет" in out
 
 
-def test_explain_maps_login_error():
-    assert "не вошёл" in agent.explain("Error: Invalid API key · Please run /login")
-    assert agent.explain("weird thing\nlast line") .endswith("last line")
+def test_failure_text_maps_login_error():
+    assert agent.classify("Error: Invalid API key · Please run /login") == "auth"
+    assert "не вошёл" in agent.failure_text("auth", "Invalid API key")
 
 
 def test_login_refuses_when_daemon_up(monkeypatch):
