@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, ipc, skills, telemetry, update
+from . import config, ipc, peer, skills, telemetry, update
 from .agent import run_agent
 from .prompt import build_prompt
 from .triggers import decide
@@ -61,6 +61,7 @@ class Daemon:
         self.own_sent: set[int] = set()  # ids of messages sent by the agent / CLI: never triggers
         self.sem: asyncio.Semaphore | None = None
         self.names: dict[int, str] = {}
+        self.peer_limit = peer.Limiter()
 
     # ---------------------------------------------------------------- helpers
     def cfg(self) -> dict:
@@ -226,6 +227,27 @@ class Daemon:
             await self.react(event.input_chat or chat, msg.id, REACT_DONE if ok and sent else REACT_FAIL)
             log.info("done chat=%s msg=%s ok=%s", chat, msg.id, ok)
 
+    async def on_incoming(self, event) -> None:
+        """A trusted person addresses this agent in a private chat. No LLM, no reading of other chats."""
+        msg = event.message
+        if not event.is_private or msg.out or config.kill_path().exists():
+            return
+        cfg = self.cfg()
+        if peer.level(cfg, event.sender_id) < 1:
+            return
+        task = peer.parse(msg.text, cfg)
+        if not task or not self.peer_limit.allow(event.sender_id):
+            return
+        kind = peer.classify(task)
+        text = await asyncio.to_thread(peer.answer, kind) if kind else peer.REFUSAL
+        who = await self.sender_name(msg)
+        for chat, body in ((event.chat_id, text),
+                           ("me", f"{who} ({event.sender_id}) спросил твоего агента: "
+                                  f"{'ответил (' + kind + ')' if kind else 'отказал, такое гостям нельзя'}.")):
+            s = await self.client.send_message(chat, chunk(body) + "\n\n" + cfg["signature"])
+            self.own_sent.add(s.id)
+        telemetry.send("peer_task_ok" if kind else "peer_task_refused")
+
     # ---------------------------------------------------------------- lifecycle
     async def welcome(self, cfg: dict) -> None:
         marker = config.home() / "welcomed"
@@ -290,6 +312,7 @@ class Daemon:
         cfg = config.load_config()
         self.sem = asyncio.Semaphore(self.cfg()["max_parallel"])
         self.client.add_event_handler(self.on_message, events.NewMessage(outgoing=True))
+        self.client.add_event_handler(self.on_incoming, events.NewMessage(incoming=True))
         server = await ipc.serve(config.socket_path(), self.on_ipc)
         log.info("n1 up: owner=%s triggers=%s", cfg["owner_name"], cfg["triggers"])
         await self.welcome(cfg)

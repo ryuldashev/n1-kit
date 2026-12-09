@@ -21,7 +21,8 @@ from . import __version__, config
 
 ENDPOINT = os.environ.get("N1_TELEMETRY_URL", "https://n1.marshub.uz/t")
 EVENTS = {"install_start", "step_ok", "step_fail", "install_done", "daemon_start", "daemon_crash",
-          "daemon_alive", "task_start", "task_ok", "task_fail", "update_check", "update_ok", "skills_sync"}
+          "daemon_alive", "task_start", "task_ok", "task_fail", "update_check", "update_ok", "skills_sync",
+          "peer_task_ok", "peer_task_refused"}
 DISCLOSURE = ("Анонимная статистика установки (случайный номер, система, версия, шаг и ошибка без личных данных) "
               "уходит на n1.marshub.uz. Переписка и тексты не отправляются. Отключить: N1_NO_TELEMETRY=1.")
 

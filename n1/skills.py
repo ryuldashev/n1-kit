@@ -60,7 +60,7 @@ def fetch_archive() -> bytes:
 def _safe_names(z: zipfile.ZipFile) -> bool:
     for n in z.namelist():
         parts = Path(n).parts
-        if n.startswith(("/", "\\")) or ".." in parts or ":" in n or len(parts) < 2:
+        if n.startswith(("/", "\\")) or ".." in parts or ":" in n:
             return False
     return True
 

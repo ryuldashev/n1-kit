@@ -91,3 +91,10 @@ def test_daemon_log_never_contains_task_text():
     src = (Path(__file__).parent.parent / "n1" / "daemon.py").read_text(encoding="utf-8")
     calls = [c.replace("len(task)", "") for c in re.findall(r"log\.\w+\(([^\n]*)\)", src)]
     assert calls and not any(re.search(r"\b(task|prompt|answer)\b", c.split('"')[-1]) for c in calls)
+
+
+def test_root_file_in_bundle_is_ignored_not_fatal(monkeypatch, tmp_path):
+    ws = setup(monkeypatch, tmp_path)
+    m, a, _ = fake(bundle({"PROMPTS.md": "phrases", "hello/SKILL.md": "hi"}))
+    assert skills.sync(ws, m, a) == "synced"
+    assert (ws / ".claude/skills/hello/SKILL.md").exists() and not (ws / ".claude/skills/PROMPTS.md").exists()

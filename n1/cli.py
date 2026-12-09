@@ -56,6 +56,29 @@ def cmd_allow(a) -> None:
     print("allow_chats:", raw["allow_chats"])
 
 
+def cmd_trust(a) -> None:
+    from . import peer
+    if a.who is None:
+        print("trust:", config.load_config()["trust"] or "никому (агент гостям не отвечает)")
+        return
+    uid = int(a.who) if a.who.isdigit() else None
+    if uid is None:
+        hits = [h for h in _call({"cmd": "find", "q": a.who})["results"] if h["kind"] == "user"]
+        if len(hits) != 1:
+            print("нужен ровно один человек, найдено: " + ", ".join(f"{h['id']} {h['name']}" for h in hits), file=sys.stderr)
+            sys.exit(1)
+        uid = hits[0]["id"]
+    try:
+        trust = peer.set_trust(uid, a.level)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    print("trust:", trust or "никому")
+    if a.level:
+        print("Теперь этот человек может написать тебе в личку: «Мон, как здоровье?» — агент ответит отчётом. "
+              "Чаты, файлы и заметки гостю недоступны. Отключить: n1 trust <кто> 0")
+
+
 def cmd_doctor(a) -> None:
     from . import doctor
     sys.exit(doctor.run(smoke=getattr(a, "smoke", False)))
@@ -198,6 +221,9 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("allow", help="разрешить агенту отвечать в чате (имя или id)")
     s.add_argument("chat"), s.add_argument("--remove", action="store_true")
     s.set_defaults(f=cmd_allow)
+    s = sub.add_parser("trust", help="кому можно спрашивать твоего агента о здоровье (0 = никому, 1 = техпомощь)")
+    s.add_argument("who", nargs="?"), s.add_argument("level", nargs="?", type=int, default=1)
+    s.set_defaults(f=cmd_trust)
     s = sub.add_parser("doctor", help="проверка здоровья")
     s.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(f=cmd_doctor)

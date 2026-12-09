@@ -51,6 +51,8 @@ DEFAULTS = {
     "timeout_sec": 900,
     "context_messages": 15,
     "max_parallel": 2,
+    "trust": {},                 # {"<telegram user id>": 1}: who may ask this agent for a health report ("Мон, ...")
+    "agent_name": "",            # optional own name guests may use instead of "Мон"
     "transcribe_cmd": "",        # optional fallback for voice, e.g. "whisper-cli {file}" -> prints text
 }
 
