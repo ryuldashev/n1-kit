@@ -143,6 +143,27 @@ def test_daemon_asks_once_and_takes_the_answer_without_llm(home, cfg):
     assert json.loads(policy.path().read_text())["kit"]["accepted"] == "a1" and len(d.client.sent) == 2
 
 
+def test_two_loops_ask_once_and_a_failed_send_is_retried(home, cfg):
+    d = daemon(cfg)
+    check("a1", [])
+    send = d.client.send_message
+
+    async def broken(*a, **k):
+        raise OSError
+    d.client.send_message = broken
+    asyncio.run(d.ask_updates())
+
+    async def slow(*a, **k):
+        await asyncio.sleep(0)
+        return await send(*a, **k)
+    d.client.send_message = slow
+
+    async def both():
+        await asyncio.gather(d.ask_updates(), d.ask_updates())
+    asyncio.run(both())
+    assert len(d.client.sent) == 1
+
+
 def test_answer_counts_only_in_saved_messages(home, cfg):
     d = daemon(cfg)
     d.client.get_messages = lambda *a, **k: asyncio.sleep(0, [])

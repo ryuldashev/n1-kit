@@ -80,10 +80,10 @@ def cmd_trust(a) -> None:
 
 
 def check_name(name: str) -> str:
-    """A full name is one to three plain words: it is matched in other people's messages and shown in the signature."""
+    """A full name is a few plain words: it is matched in other people's messages and shown in the signature."""
     name = " ".join(name.split(" ")).strip()
-    if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,2}", name) or len(name) > 40:
-        raise ValueError("имя — одно-три слова без знаков препинания, например: Ном Тахирович")
+    if not re.fullmatch(r"[^\W\d_]+(?:[ '’‘ʻʼ-][^\W\d_]+){0,4}", name) or len(name) > 40:
+        raise ValueError("имя — несколько слов без знаков препинания, например: Ном Тахирович")
     return name
 
 

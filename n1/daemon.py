@@ -348,12 +348,12 @@ class Daemon:
         if config.kill_path().exists():
             return
         for layer, sha in policy.questions():
+            policy.mark_asked(layer, sha)  # before sending: two loops call this and must not ask twice
             try:
                 await self.say_me(policy.question_text(layer, sha, update.current_sha()), self.cfg())
             except Exception as e:  # noqa: BLE001 - asked again on the next check
                 log.warning("could not ask about the update: %s", e)
-                return
-            policy.mark_asked(layer, sha)
+                policy.mark_asked(layer, "")
 
     async def skillsync(self) -> None:
         while True:

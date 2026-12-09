@@ -35,6 +35,11 @@ jobs:
           $d = [Environment]::GetFolderPath('Desktop')
           $n = @(Get-ChildItem -Path $d -Filter 'N1*.lnk').Count
           if ($n -ne 3) { throw "expected 3 N1 shortcuts on Desktop, found $n" }
+      - name: Build an update the way the running agent does
+        shell: powershell
+        run: |
+          & "$env:N1_HOME\venv\Scripts\python.exe" -c "import subprocess; from n1 import update; src, new = update.build(update.fetch_sha()); subprocess.run([update._vpy(new), '-m', 'n1', '--help'], check=True)"
+          if ($LASTEXITCODE -ne 0) { throw "update build failed" }
   windows-bootstrap:
     runs-on: windows-latest
     env:

@@ -48,6 +48,13 @@ def test_name_command_stores_name_and_drops_stale_signature(cfg, capsys):
     assert "Ном Тахирович" in capsys.readouterr().out
 
 
+def test_name_command_takes_uzbek_apostrophes(cfg):
+    config.save_config({"owner_name": "Oʻktam"})
+    for name in ("Nom Oʻktamovich", "Nom O'ktamovich"):
+        cli.main(["name", name])
+        assert config.load_config()["agent_name"] == name
+
+
 def test_name_command_rejects_junk(cfg):
     config.save_config({"owner_name": "Тахир"})
     for bad in ("Ном\nТахирович", "x" * 80, "Ном, Тахирович", " "):
