@@ -133,7 +133,9 @@ def recent(limit: int = 20) -> list[tuple[str, bool, str]]:
 def checks() -> list[str]:
     """Failed doctor rows without paths: a folder name may be private."""
     from . import doctor
-    return [re.sub(r"\S*[/\\].*", "", name, flags=re.S).strip(" :") for ok, name, _ in doctor.checks() if not ok]
+    rows = [next((p for p in ("claude CLI", "конфиг", "рабочая папка", "vault") if name.startswith(p)), name)
+            for ok, name, _ in doctor.checks() if not ok]
+    return [re.sub(r"\S*[/\\].*", "", name, flags=re.S).strip(" :") for name in rows]
 
 
 def status(cfg: dict, bot_state: str, active: int) -> str:
@@ -349,6 +351,8 @@ class Desk:
             return
         if what == "revoke" and len(data) == 3:
             forget(data[2])
+            st = load()
+            store({**st, "declined": {**st.get("declined", {}), data[2]: time.time()}})  # or the next message asks again
             await bot.toast(q, "Доступ закрыт")
             await bot.edit(cfg, mid, "Доступ инженера закрыт.")
             return

@@ -330,3 +330,36 @@ def test_invitation_names_the_bot_only_when_it_works(desk):
     assert "@nom_bot" in engineer.invite(desk.bot)
     desk.bot._use({})
     assert "n1 bot" in engineer.invite(desk.bot)
+
+
+@pytest.mark.parametrize("lvl", [1, 2])
+def test_asking_the_agent_for_the_operator_end_to_end(desk, monkeypatch, lvl):
+    from test_peer import FakeClient, event
+    peer.set_trust(ENG, lvl)
+    d = desk.d
+    d.client, d.me, desk.bot.state = FakeClient(), SimpleNamespace(id=OWNER), "ok"
+    desk.bot.token = desk.bot.token or "t"
+    cfg = {**d.cfg(), "agent_name": "Ном Тахирович"}
+    monkeypatch.setattr(d, "cfg", lambda: cfg)
+
+    async def boom(*a):
+        raise AssertionError("the question must not become a guest task")
+    monkeypatch.setattr(d, "guest_task", boom)
+    asyncio.run(d.on_incoming(event("Ном Тахирович, дай оператора", sender=ENG)))
+    assert d.client.sent[0][0] == ENG and "Мой оператор: @" in d.client.sent[0][1]
+    assert d.client.sent[1][0] == "me" and desk.prompts == []
+
+
+def test_real_doctor_rows_keep_folder_names_private(env, monkeypatch):  # noqa: F811
+    config.save_config({**raw(), "vaults": ["Дневник про Аню"], "workspace": "Личная папка"})
+    monkeypatch.setattr("n1.doctor.ipc.call", lambda *a, **k: {"ok": False, "error": "x"}, raising=False)
+    got = "; ".join(engineer.checks())
+    assert "vault" in got and "рабочая папка" in got
+    assert "Аню" not in got and "Личная" not in got and "/" not in got
+
+
+def test_closing_the_access_stops_new_cards(desk):
+    admit(desk)
+    press(desk, f"o:revoke:{ENG}")
+    n = sum(c == OWNER for c, *_ in desk.cards)
+    assert "не открыл" in say(desk, "статус") and sum(c == OWNER for c, *_ in desk.cards) == n
