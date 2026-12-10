@@ -24,6 +24,7 @@ TOKEN = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}")
 POLL = 20  # seconds a getUpdates call waits for a message
 RELOAD = 3  # seconds between looks at the token while there is nothing to poll
 BACKOFF_MIN, BACKOFF_MAX = 5, 300
+CONFLICTS, CONFLICT_WINDOW = 3, 1800  # this many within the window = another program holds the bot; one is normal after a restart
 SEND_RETRY = (2, 5)
 STALE = 600  # an older message waited for the computer to wake up: "turn the music off" from the morning is not a task
 REPLY_LIMIT = 3900
@@ -129,7 +130,8 @@ class Bot:
     def _use(self, bot: dict) -> None:
         self.token, self.id, self.name = bot.get("token", ""), bot.get("id"), bot.get("username", "")
         self.offset = None
-        self.fails = self.conflicts = 0
+        self.fails = 0
+        self.conflicts: deque = deque(maxlen=CONFLICTS)  # times; a successful poll in between does not clear them
         self.retry_at = 0.0
         self.stale_told = False
         self.history: deque = deque(maxlen=max(1, config.DEFAULTS["context_messages"]))
@@ -171,7 +173,7 @@ class Bot:
         except BotError as e:
             await self._failed(e)
             return
-        self.fails = self.conflicts = 0
+        self.fails = 0
         self.state = "ok"
         self._reload()
         if self.token != token:  # switched off or replaced while waiting
@@ -185,11 +187,16 @@ class Bot:
 
     async def _failed(self, e: BotError) -> None:
         self.fails += 1
-        self.conflicts = self.conflicts + 1 if e.code == 409 else 0
-        self.retry_at = time.monotonic() + max(min(BACKOFF_MAX, BACKOFF_MIN * 2 ** min(self.fails - 1, 10)), e.retry_after)
+        now, held = time.monotonic(), False
+        delay = min(BACKOFF_MAX, BACKOFF_MIN * 2 ** min(self.fails - 1, 10))
+        if e.code == 409:
+            self.conflicts.append(now)
+            held = len(self.conflicts) == CONFLICTS and now - self.conflicts[0] < CONFLICT_WINDOW
+            delay = BACKOFF_MAX if held else delay  # do not keep taking messages from the other program
+        self.retry_at = now + max(delay, e.retry_after)
         self.state = {401: "token", 404: "token", 409: "conflict"}.get(e.code, "network")
         log.warning("bot poll failed: %s", e)
-        if self.state == "token" or self.conflicts >= 2:  # one conflict is normal right after a restart
+        if self.state == "token" or held:
             await self._notice(self.state)
 
     async def _notice(self, kind: str) -> None:

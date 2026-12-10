@@ -270,6 +270,18 @@ def test_single_conflict_and_network_errors_are_silent(env):
     assert env.saved == []
 
 
+def test_conflicts_mixed_with_successful_polls_are_still_reported(env):
+    """Two programs on one token: each takes turns getting through, so conflicts do not come in a row."""
+    delays = []
+    for _ in range(4):
+        env.polls, env.bot.retry_at = [bot.BotError(409, "x"), []], 0
+        steps(env)
+        delays.append(env.bot.retry_at - time.monotonic())
+        env.bot.retry_at = 0
+        steps(env)
+    assert len(env.saved) == 1 and delays[0] < 10 and delays[-1] > 200
+
+
 def test_notice_waits_for_the_pause_to_end(env):
     config.kill_path().touch()
     failing(env, bot.BotError(401, "x"), 2)
