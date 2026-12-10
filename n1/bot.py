@@ -1,6 +1,7 @@
 """The owner's own Telegram bot: a second way to talk to the agent, next to the userbot session.
 
-Plain HTTPS Bot API, no Telethon. v1 serves only the owner's private chat; everybody else and all groups are ignored.
+Plain HTTPS Bot API, no Telethon. Tasks come only from the owner's private chat. A person the owner trusts can talk to
+engineer.py there, without any LLM; everybody else and all groups are ignored.
 The token lives in ~/.n1/secrets.json and must never reach argv, logs, telemetry or an exception.
 """
 from __future__ import annotations
@@ -164,7 +165,7 @@ class Bot:
             await asyncio.sleep(RELOAD)
             return
         # the first answer comes at once, so `n1 bot status` does not wait for a whole long poll
-        params = {"timeout": POLL if self.state == "ok" else 0, "allowed_updates": ["message"]}
+        params = {"timeout": POLL if self.state == "ok" else 0, "allowed_updates": ["message", "callback_query"]}
         if self.offset is not None:
             params["offset"] = self.offset
         token = self.token
@@ -181,7 +182,10 @@ class Bot:
         for u in updates:
             self.offset = u["update_id"] + 1
             try:
-                await self.on_message(u.get("message") or {})
+                if u.get("callback_query"):
+                    await self.on_button(u["callback_query"])
+                else:
+                    await self.on_message(u.get("message") or {})
             except Exception as e:  # noqa: BLE001
                 log.error("bot update failed: %s", type(e).__name__)
 
@@ -214,9 +218,18 @@ class Bot:
         owner, chat = cfg["owner_id"], m.get("chat") or {}
         return bool(owner) and chat.get("type") == "private" and chat.get("id") == owner and (m.get("from") or {}).get("id") == owner
 
+    async def on_button(self, q: dict) -> None:
+        cfg = self.d.cfg()
+        if self.is_owner({"from": q.get("from"), "chat": (q.get("message") or {}).get("chat")}, cfg) and not config.kill_path().exists():
+            if str(q.get("data", "")).startswith("o:"):
+                await self.d.desk.on_press(q, cfg)
+
     async def on_message(self, m: dict) -> None:
         cfg = self.d.cfg()
-        if not self.is_owner(m, cfg) or config.kill_path().exists():
+        if config.kill_path().exists():
+            return
+        if not self.is_owner(m, cfg):
+            self.d.desk.accept(m, cfg)
             return
         text = (m.get("text") or "").strip()
         if text == "/start" or text.startswith("/start "):
@@ -276,20 +289,34 @@ class Bot:
         return build_prompt(cfg, {"chat_id": cfg["owner_id"], "msg_id": m["message_id"], "task": task},
                             f"личный чат с ботом @{self.name}", replied=replied, history=history)
 
-    async def send(self, cfg: dict, text: str) -> bool:
-        """False when the text did not go out. Silent during a pause."""
+    async def send(self, cfg: dict, text: str, buttons: dict | None = None, to: int | None = None) -> int:
+        """To the owner, or to the engineer `to`. The message id, 0 when the text did not go out. Silent during a pause."""
+        params = {"chat_id": to or cfg["owner_id"], "text": text[:REPLY_LIMIT], **({"reply_markup": buttons} if buttons else {})}
         for delay in (*SEND_RETRY, None):
             if config.kill_path().exists():
-                return False
+                return 0
             try:
-                await self.api("sendMessage", {"chat_id": cfg["owner_id"], "text": text[:REPLY_LIMIT]})
-                return True
+                return (await self.api("sendMessage", params))["message_id"]
             except BotError as e:
                 log.warning("bot reply not sent: %s", e)
                 if delay is None or e.code not in (0, 429, 500, 502, 503, 504):
-                    return False
+                    return 0
                 await asyncio.sleep(max(delay, min(e.retry_after, 60)))
-        return False
+        return 0
+
+    async def edit(self, cfg: dict, message_id, text: str, buttons: dict | None = None) -> None:
+        """Replaces the text and the buttons."""
+        params = {"chat_id": cfg["owner_id"], "message_id": message_id, "text": text[:REPLY_LIMIT], **({"reply_markup": buttons} if buttons else {})}
+        try:
+            await self.api("editMessageText", params)
+        except BotError as e:
+            log.info("bot edit failed: %s", e)
+
+    async def toast(self, q: dict, text: str) -> None:
+        try:
+            await self.api("answerCallbackQuery", {"callback_query_id": q.get("id"), "text": text[:190]})
+        except BotError as e:  # an old press cannot be answered any more
+            log.info("bot toast failed: %s", e)
 
     async def react(self, m: dict, emoji: str) -> None:
         if config.kill_path().exists():

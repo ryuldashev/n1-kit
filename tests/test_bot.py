@@ -89,7 +89,7 @@ def test_owner_private_message_runs_the_full_agent(env):
     assert "выключи музыку" in env.prompts[0] and env.sent == [(OWNER, "готово")]
     assert [e[0] for e in env.events] == ["task_start", "task_ok"]
     polls = [p for _, m, p in env.calls if m == "getUpdates"]
-    assert "offset" not in polls[0] and polls[1]["offset"] == 2 and polls[0]["allowed_updates"] == ["message"]
+    assert "offset" not in polls[0] and polls[1]["offset"] == 2 and polls[0]["allowed_updates"] == ["message", "callback_query"]
 
 
 @pytest.mark.parametrize("m", [

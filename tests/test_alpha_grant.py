@@ -56,7 +56,7 @@ def test_owner_can_switch_the_grant_off(granted):
 def test_granted_guest_still_gets_only_the_closed_list(d, granted):  # noqa: F811
     granted["trust"] = {}
     assert "демон отвечает" in run(d, "Ном Алишерович, как здоровье?")[0][1]
-    assert "только два вопроса" in run(d, "Ном Алишерович, покажи чаты")[2][1]
+    assert "только три вопроса" in run(d, "Ном Алишерович, покажи чаты")[2][1]
 
 
 def test_owner_is_told_once(d, granted):  # noqa: F811

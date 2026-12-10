@@ -33,7 +33,8 @@ HEALTH = re.compile(r"здоров|как дела|как ты|жив|стату
 VERSION = re.compile(r"верси|version|обнов", re.I)
 # At level 2 free text is a task, so only the plain question itself counts: "обнови текст" must not answer with a version
 PLAIN = {"health": re.compile(r"(?:как\s+)?(?:тво[её]\s+)?здоровье|как\s+(?:дела|ты)|ты\s+жив|статус|health|status|doctor", re.I),
-         "version": re.compile(r"(?:какая\s+)?(?:у\s+тебя\s+)?версия|version", re.I)}
+         "version": re.compile(r"(?:какая\s+)?(?:у\s+тебя\s+)?версия|version", re.I),
+         "operator": re.compile(r"(?:(?:дай|позови)\s+)?(?:мне\s+)?(?:сво(?:его|й)\s+|тво(?:его|й)\s+)?оператора?(?:,?\s+пожалуйста)?|(?:кто|где)\s+(?:у\s+тебя\s+|твой\s+)?оператор", re.I)}
 
 
 def _sha(text: str) -> str:
@@ -93,7 +94,7 @@ def parse(text: str | None, cfg: dict, group: bool = False) -> str | None:
 
 def refusal(cfg: dict) -> str:
     call = f"{cfg['agent_name']}, " if cfg.get("agent_name") else ""
-    return f"Для гостей я пока умею только два вопроса: «{call}как здоровье?» и «{call}какая версия?»."
+    return f"Для гостей я пока умею только три вопроса: «{call}как здоровье?», «{call}какая версия?» и «{call}дай оператора»."
 
 
 def classify(task: str) -> str | None:
@@ -160,13 +161,13 @@ def set_trust(user_id: int, lvl: int) -> dict:
 
 
 class Limiter:
-    def __init__(self, clock=time.time) -> None:
-        self.clock, self.hits = clock, {}
+    def __init__(self, clock=time.time, rate: int = RATE_MAX, window: int = RATE_WINDOW) -> None:
+        self.clock, self.rate, self.window, self.hits = clock, rate, window, {}
 
     def allow(self, peer_id) -> bool:
         now = self.clock()
-        recent = [t for t in self.hits.get(peer_id, []) if now - t < RATE_WINDOW]
-        ok = len(recent) < RATE_MAX
+        recent = [t for t in self.hits.get(peer_id, []) if now - t < self.window]
+        ok = len(recent) < self.rate
         if ok:
             recent.append(now)
         self.hits[peer_id] = recent

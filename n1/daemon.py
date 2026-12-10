@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import config, guest, ipc, peer, policy, skills, telemetry, update
+from . import config, engineer, guest, ipc, peer, policy, skills, telemetry, update
 from .agent import AgentResult, build_env, failure_text, run_agent
 from .bot import Bot
 from .prompt import build_prompt
@@ -76,6 +76,9 @@ class Daemon:
         self.guest_running = False
         self.active = 0  # tasks accepted and not yet finished (running or waiting for a slot)
         self.bot = Bot(self)
+        self.desk = engineer.Desk(self)
+        self.update_waiters: list = []  # futures of those who asked to check for an update right now
+        self.update_wake = None  # exists while autoupdate() sleeps
 
     # ---------------------------------------------------------------- helpers
     def cfg(self) -> dict:
@@ -321,7 +324,10 @@ class Daemon:
             await self.guest_task(event, cfg, task)
             return
         kind = peer.plain_question(task) or peer.classify(task)
-        text = await asyncio.to_thread(peer.answer, kind) if kind else peer.refusal(cfg)
+        if kind == "operator":
+            text = engineer.invite(self.bot)
+        else:
+            text = await asyncio.to_thread(peer.answer, kind) if kind else peer.refusal(cfg)
         who = await self.sender_name(msg)
         for chat, body in ((event.chat_id, text),
                            ("me", f"Журнал. Твоего агента спросил гость {who} ({event.sender_id}): "
@@ -415,8 +421,22 @@ class Daemon:
             await self.ask_updates()
             await asyncio.sleep(update.CHECK_EVERY)
 
+    async def check_update_now(self, timeout: float = 600) -> str:
+        """Wakes autoupdate() instead of running a second check beside it. Same rules, same owner's policy."""
+        if update.disabled():
+            return "disabled"
+        fut = asyncio.get_running_loop().create_future()
+        self.update_waiters.append(fut)
+        if self.update_wake and not self.update_wake.done():
+            self.update_wake.set_result(None)
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            return ""
+
     async def autoupdate(self) -> None:
         while True:
+            waiters, self.update_waiters = self.update_waiters, []
             try:
                 r = await asyncio.to_thread(update.check_and_update, busy=self.busy)
                 log.info("autoupdate: %s", r)
@@ -424,7 +444,12 @@ class Daemon:
             except Exception as e:  # noqa: BLE001 - an update problem must never take the agent down
                 r = ""
                 log.warning("autoupdate error: %s", e)
-            await asyncio.sleep(update.BUSY_RETRY if r == "busy" else update.CHECK_EVERY)
+            for w in waiters:
+                if not w.done():
+                    w.set_result(r)
+            if not self.update_waiters:
+                self.update_wake = asyncio.get_running_loop().create_future()
+                await asyncio.wait([self.update_wake], timeout=update.BUSY_RETRY if r == "busy" else update.CHECK_EVERY)
 
     async def run(self) -> None:
         from telethon import TelegramClient, events
