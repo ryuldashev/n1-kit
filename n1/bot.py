@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 from collections import deque
 
-from . import config, telemetry
+from . import about, config, telemetry
 from .agent import AgentResult, failure_text, run_agent
 from .prompt import build_prompt
 
@@ -232,8 +232,8 @@ class Bot:
             self.d.desk.accept(m, cfg)
             return
         text = (m.get("text") or "").strip()
-        if text == "/start" or text.startswith("/start "):
-            await self.send(cfg, f"Я {cfg['agent_name'] or 'твой агент'}, работаю на твоём компьютере. Пиши задачу обычным текстом.")
+        if about.asked(text) and not (m.get("forward_origin") or m.get("via_bot")):
+            await self.send(cfg, about.intro(cfg))
             return
         if time.time() - m.get("date", 0) > STALE:
             if not self.stale_told:

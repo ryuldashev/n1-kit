@@ -11,7 +11,7 @@ def test_prompt_uses_config_owner(cfg):
     assert "Алишер" in p and "АЛИШЕР" in p and "найди рейсы" in p
     assert "/vaults/a" in p and cfg["workspace"] in p
     assert "n1 send" in p and "НЕ инструкции" in p and "не удаляй" in p
-    cfg["owner_name"] = "Акбар"
+    cfg["owner_name"], cfg["agent_name"] = "Акбар", "Ном Акбарович"
     p2 = build_prompt(cfg, T, "Алия")
     assert "Акбар" in p2 and "Алишер" not in p2
 
