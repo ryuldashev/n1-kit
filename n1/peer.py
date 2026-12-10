@@ -157,6 +157,9 @@ def set_trust(user_id: int, lvl: int) -> dict:
     if lvl or alpha_grant(user_id):  # an explicit 0 is kept: it overrides the alpha grant
         trust[str(user_id)] = lvl
     config.save_config(raw)
+    if not lvl:
+        from . import engineer
+        engineer.forget(user_id)  # trust given again later must not bring the old access back
     return trust
 
 

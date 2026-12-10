@@ -111,6 +111,9 @@ def test_access_ends_with_the_trust_or_the_button(desk):
     peer.set_trust(ENG, 0)
     assert say(desk, "статус") == ""
     peer.set_trust(ENG, 1)
+    assert "Спросил" in say(desk, "статус")  # trust given again does not bring the access back
+    press(desk, button(desk, "Пустить"))
+    assert "версия" in say(desk, "статус")
     press(desk, f"o:revoke:{ENG}")
     assert "версия" not in say(desk, "статус")
 

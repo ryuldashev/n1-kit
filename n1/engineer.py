@@ -189,6 +189,16 @@ def store(d: dict) -> None:
     os.replace(tmp, path())
 
 
+def forget(user_id) -> None:
+    """Takes back the access and the live session."""
+    st = load()
+    had = st.get("engineers", {}).pop(str(user_id), None)
+    if str((st.get("live") or {}).get("by")) == str(user_id):
+        had = st.pop("live")
+    if had is not None:
+        store(st)
+
+
 def keyboard(*buttons: tuple[str, str]) -> dict:
     return {"inline_keyboard": [[{"text": text, "callback_data": data} for text, data in buttons]]}
 
@@ -338,11 +348,7 @@ class Desk:
                 await bot.send(cfg, f"Вернул:\n{describe(back, done=True)}")
             return
         if what == "revoke" and len(data) == 3:
-            st = load()
-            st.get("engineers", {}).pop(data[2], None)
-            if str((st.get("live") or {}).get("by")) == data[2]:
-                st.pop("live")
-            store(st)
+            forget(data[2])
             await bot.toast(q, "Доступ закрыт")
             await bot.edit(cfg, mid, "Доступ инженера закрыт.")
             return
