@@ -9,7 +9,7 @@ import time
 from . import config
 
 SECRET = [
-    (re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"), "<bot-token>"),
+    (re.compile(r"(?<!\d)\d{6,12}:[A-Za-z0-9_-]{30,}\b"), "<bot-token>"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "<api-key>"),
     (re.compile(r"(api_hash|api_key|token|password|secret)(\"?\s*[=:]\s*\"?)[^\s\"',]+", re.I), r"\1\2<hidden>"),
     (re.compile(r"\+\d[\d\s()-]{8,}\d|\b998\d{9}\b"), "<phone>"),

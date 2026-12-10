@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import config, guest, ipc, peer, policy, telemetry
+from . import bot, config, guest, ipc, peer, policy, telemetry
 
 
 def _call(req: dict, timeout: float = 120) -> dict:
@@ -150,6 +150,52 @@ def cmd_updates(a) -> None:
             sys.exit(1)
     for layer, title in policy.LAYERS.items():
         print(f"{layer:7} {policy.mode(layer):5} {title}: {policy.MODES[policy.mode(layer)]}")
+
+
+BOT_STATES = {"ok": "работает", "starting": "подключается", "token": "Telegram не принимает токен, введи новый: n1 bot",
+              "conflict": "его держит другая программа", "network": "нет связи с Telegram", "off": "агент ещё не подхватил, подожди полминуты"}
+
+
+def die(text: str) -> None:
+    print(text, file=sys.stderr)
+    sys.exit(1)
+
+
+def cmd_bot(a) -> None:
+    """The token is only ever typed into a hidden prompt: an argument would stay in the shell history."""
+    if a.action == "status":
+        b = bot.saved()
+        if not b:
+            print("Бот не подключён. Подключить: n1 bot")
+            return
+        r = ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=5)
+        print(f"@{b['username']}: " + (BOT_STATES.get(r.get("bot"), "эта версия агента ботов не умеет, выполни n1 restart")
+                                       if r.get("ok") else "агент не запущен, проверь: n1 doctor"))
+        return
+    if a.action == "off":
+        print("Бот отключён, агент в «Избранном» работает как раньше. Токен остаётся действующим, отозвать его можно в @BotFather."
+              if bot.disconnect() else "Бот и так не подключён.")
+        return
+    if a.action:
+        die("Есть только n1 bot, n1 bot status и n1 bot off. Токен в команду не вставляй: запусти n1 bot, он спросит. "
+            "Если уже вставил, отзови токен в @BotFather и возьми новый.")
+    if not sys.stdin.isatty():
+        die("Токен вводит человек в обычном терминале: открой его сам и запусти n1 bot.")
+    if not config.load_secrets().get("api_id"):
+        die("Сначала настрой агента: n1 init")
+    print("Нужен токен бота из @BotFather. Если этого бота уже держит другая программа, сначала останови её.")
+    token = getpass.getpass("Токен (ввод не виден): ").strip()
+    if not bot.TOKEN.fullmatch(token):
+        die("Это не похоже на токен, ничего не изменено. Он выглядит так: цифры, двоеточие, длинная строка.")
+    try:
+        b = bot.connect(token)
+    except bot.BotError as e:
+        die({401: "Telegram не принимает этот токен", 404: "Telegram не принимает этот токен",
+             409: "У бота включён webhook: его держит другая программа. Возьми отдельного бота"}.get(
+                 e.code, f"Не получилось проверить токен ({e})") + ". Ничего не изменено.")
+    print(f"Подключён @{b['username']}. Открой https://t.me/{b['username']} и нажми Start: отвечает он только тебе.")
+    if not ipc.call(config.socket_path(), {"cmd": "ping"}, timeout=5).get("ok"):
+        print("Агент сейчас не запущен, проверь: n1 doctor")
 
 
 def cmd_doctor(a) -> None:
@@ -313,6 +359,9 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("name", help="полное имя агента, например «Ном Тахирович»")
     s.add_argument("name", nargs="?")
     s.set_defaults(f=cmd_name)
+    s = sub.add_parser("bot", help="свой Telegram-бот для разговора с агентом: n1 bot (спросит токен), n1 bot status, n1 bot off")
+    s.add_argument("action", nargs="?")
+    s.set_defaults(f=cmd_bot)
     s = sub.add_parser("updates", help="какие обновления принимать: n1 updates kit|skills auto|ask|off; ответить: n1 updates да|нет")
     s.add_argument("what", nargs="?"), s.add_argument("mode", nargs="?")
     s.set_defaults(f=cmd_updates)

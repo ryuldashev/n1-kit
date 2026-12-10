@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import config, guest, ipc, peer, policy, skills, telemetry, update
 from .agent import AgentResult, build_env, failure_text, run_agent
+from .bot import Bot
 from .prompt import build_prompt
 from .triggers import decide
 
@@ -74,6 +75,7 @@ class Daemon:
         self.agent_sends: dict = {}  # chat id -> messages sent there through `n1 send`
         self.guest_running = False
         self.active = 0  # tasks accepted and not yet finished (running or waiting for a slot)
+        self.bot = Bot(self)
 
     # ---------------------------------------------------------------- helpers
     def cfg(self) -> dict:
@@ -156,7 +158,7 @@ class Daemon:
     async def on_ipc(self, req: dict) -> dict:
         cmd = req.get("cmd")
         if cmd == "ping":
-            return {"ok": True, "me": self.me.id, "paused": config.kill_path().exists()}
+            return {"ok": True, "me": self.me.id, "paused": config.kill_path().exists(), "bot": self.bot.state}
         if cmd == "find":
             return {"ok": True, "results": await self.find(req["q"])}
         if cmd == "read":
@@ -174,9 +176,11 @@ class Daemon:
             ent = await self.client.get_entity(peer)
             if is_public_entity(ent):
                 return {"ok": False, "error": "BLOCKED: публичный канал/группа — агенту туда писать нельзя"}
+            key = marked_id(ent, req["chat"])
+            if self.bot.id and str(key) == str(self.bot.id):  # it would arrive there as a new task from the owner: a loop
+                return {"ok": False, "error": "BLOCKED: это бот самого агента, писать ему от имени владельца нельзя"}
             sent = await self.client.send_message(peer, req["text"], reply_to=req.get("reply_to"))
             self.own_sent.add(sent.id)
-            key = marked_id(ent, req["chat"])
             self.agent_sends[key] = self.agent_sends.get(key, 0) + 1
             return {"ok": True, "id": sent.id}
         if cmd == "stop":
@@ -188,6 +192,8 @@ class Daemon:
     async def on_message(self, event) -> None:
         msg = event.message
         if msg.id in self.own_sent or config.kill_path().exists():
+            return
+        if self.bot.id and event.chat_id == self.bot.id:  # the bot itself answers there
             return
         cfg = self.cfg()
         text = msg.text or None
@@ -455,7 +461,7 @@ class Daemon:
         await self.alpha_notice(cfg)
         telemetry.send("daemon_start")
         update.report_last_result()
-        bg = [asyncio.ensure_future(self.heartbeat())]
+        bg = [asyncio.ensure_future(self.heartbeat()), asyncio.ensure_future(self.bot.run())]
         if not update.disabled():
             bg.append(asyncio.ensure_future(self.autoupdate()))
         if not skills.disabled():
